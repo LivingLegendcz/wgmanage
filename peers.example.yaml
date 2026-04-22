@@ -1,0 +1,32 @@
+# peers.yaml — deklarativní stav WireGuard peerů
+# Tento soubor je automaticky aktualizován wgmanage.
+# Lze ho editovat ručně — wgmanage detekuje změnu a provede reconcile.
+#
+# POZOR: private klíče NEJSOU v tomto souboru (jsou v peers-secrets.yaml).
+# Tento soubor je bezpečné verzovat v gitu.
+
+interfaces:
+  wg0:
+    name: wg0
+    subnet: "10.10.0.0/24"        # Server bude mít IP 10.10.0.1
+    listen_port: 51820
+    endpoint: "vpn.example.com:51820"
+    dns: "1.1.1.1"
+    peers:
+      - id: "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        name: "martin-laptop"
+        public_key: "abc123base64publickey=="
+        allowed_ips: "10.10.0.2/32"
+        enabled: true
+        expires_at: null
+        created_at: "2026-04-20T10:00:00Z"
+        notes: "Martin, IT oddělení"
+
+      - id: "550e8400-e29b-41d4-a716-446655440000"
+        name: "alice-phone"
+        public_key: "def456base64publickey=="
+        allowed_ips: "10.10.0.3/32"
+        enabled: true
+        expires_at: "2026-07-01T00:00:00Z"   # automaticky vypne 1. července
+        created_at: "2026-04-20T11:00:00Z"
+        notes: "Alice, dočasný přístup"

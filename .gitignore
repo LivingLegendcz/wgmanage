@@ -1,0 +1,20 @@
+# Build output
+build/
+
+# Data files — contain encrypted private keys and tokens, never commit
+*.yaml
+*.toml
+!config.example.toml
+!peers.example.yaml
+
+# Test data
+/tmp/
+
+# Go
+*.test
+*.out
+
+# Editor
+.idea/
+.vscode/
+*.swp

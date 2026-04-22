@@ -1,0 +1,36 @@
+[Unit]
+Description=WireGuard Management Server
+Documentation=https://github.com/LivingLegendcz/wgmanage
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+Requires=wg-quick@wg0.service
+
+[Service]
+Type=simple
+User=wgmanage
+Group=wgmanage
+ExecStart=/usr/local/bin/wgmanage serve --config /etc/wgmanage/config.toml
+Restart=on-failure
+RestartSec=5s
+
+# Potřebujeme přístup k WireGuard kernel interface
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+# Filesystem hardening
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/wgmanage /etc/wireguard
+
+# Network
+PrivateNetwork=false
+
+# Logging — výstup do journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wgmanage
+
+[Install]
+WantedBy=multi-user.target

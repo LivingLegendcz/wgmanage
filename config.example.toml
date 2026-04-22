@@ -1,0 +1,62 @@
+# wgmanage — příklad konfigurace
+# Zkopíruj do /etc/wgmanage/config.toml a uprav
+
+[server]
+# Doménové jméno pro Let's Encrypt certifikát
+domain = "vpn.example.com"
+
+# Email pro Let's Encrypt notifikace
+acme_email = "admin@example.com"
+
+# Veřejná IP serveru — použije se pokud není nastaven domain
+# Pokud není nastaveno ani toto, wgmanage detekuje IP automaticky při startu
+# public_ip = "1.2.3.4"
+
+# Na jaké adrese poslouchat HTTP (ACME challenge + redirect)
+listen_http = ":80"
+
+# Na jaké adrese poslouchat HTTPS (management UI)
+# Doporučeno: jen WireGuard IP (10.10.0.1:443) → nedostupné z internetu
+listen_https = "10.10.0.1:443"
+
+# Kde jsou uložena data (peers.yaml, peers-secrets.yaml, tokens.yaml)
+data_dir = "/var/lib/wgmanage"
+
+# Master secret pro šifrování private klíčů v peers-secrets.yaml
+# Vygeneruj: wgmanage apikey generate-secret
+master_secret = ""  # POVINNÉ — vygeneruj a vyplň
+
+[auth]
+# API klíč pro přístup k admin API a web UI
+# Vygeneruj: wgmanage apikey generate
+api_key = ""  # POVINNÉ
+
+# Volitelné: omezení přístupu k admin UI na konkrétní IP adresy
+# Pokud je prázdné a listen_https je 10.10.0.1:443, je přístup automaticky omezen na VPN tunelem
+# allowed_admin_cidrs = ["1.2.3.4/32", "192.168.1.0/24"]
+
+[wireguard]
+# Adresář s WireGuard konfiguracemi (wg0.conf atd.)
+config_dir = "/etc/wireguard"
+
+# Jak často kontrolovat stav peerů (last handshake, expiry)
+monitor_interval = "30s"
+
+# Výchozí platnost jednorázových odkazů
+default_token_ttl = "24h"
+
+[smtp]
+# SMTP server pro odesílání konfigurací emailem
+# host = "smtp.example.com"
+# port = 587
+# user = "noreply@example.com"
+# password = ""
+# from = "WireGuard VPN <noreply@example.com>"
+# starttls = true
+
+[log]
+# Úroveň logování: debug, info, warn, error
+level = "info"
+
+# Formát logů: json (pro produkci) nebo text (pro development)
+format = "json"
