@@ -19,17 +19,25 @@ listen_http = ":80"
 # Doporučeno: jen WireGuard IP (10.10.0.1:443) → nedostupné z internetu
 listen_https = "10.10.0.1:443"
 
+# Veřejný listener jen pro jednorázové odkazy (/claim/*) — nový uživatel ještě nemá VPN.
+# Admin API ani web UI na něm nejsou. Použij veřejnou IP serveru nebo jiný port než listen_https.
+# listen_public = "203.0.113.10:443"
+
+# Bez domény se použije self-signed certifikát (otisk je v logu při startu).
+# true = čisté HTTP — API klíč i privátní klíče jdou nešifrovaně, jen pro lokální vývoj!
+# insecure_http = false
+
 # Kde jsou uložena data (peers.yaml, peers-secrets.yaml, tokens.yaml)
 data_dir = "/var/lib/wgmanage"
 
 # Master secret pro šifrování private klíčů v peers-secrets.yaml
 # Vygeneruj: wgmanage apikey generate-secret
-master_secret = ""  # POVINNÉ — vygeneruj a vyplň
+master_secret = ""  # POVINNÉ (min. 32 znaků) — bez něj server nenastartuje
 
 [auth]
 # API klíč pro přístup k admin API a web UI
 # Vygeneruj: wgmanage apikey generate
-api_key = ""  # POVINNÉ
+api_key = ""  # POVINNÉ (min. 32 znaků) — bez něj server nenastartuje
 
 # Volitelné: omezení přístupu k admin UI na konkrétní IP adresy
 # Pokud je prázdné a listen_https je 10.10.0.1:443, je přístup automaticky omezen na VPN tunelem
@@ -42,8 +50,12 @@ config_dir = "/etc/wireguard"
 # Jak často kontrolovat stav peerů (last handshake, expiry)
 monitor_interval = "30s"
 
-# Výchozí platnost jednorázových odkazů
+# Výchozí platnost jednorázových odkazů (1h–720h), platí i pro e-mail a Threemu
 default_token_ttl = "24h"
+
+# Odchozí síťové rozhraní pro NAT (MASQUERADE). Použije se jen při vytvoření NOVÉHO
+# <iface>.conf — existující sekce [Interface] se nikdy nepřepisuje. Prázdné = bez NAT pravidel.
+# nat_interface = "eth0"
 
 [smtp]
 # SMTP server pro odesílání konfigurací emailem
@@ -53,6 +65,9 @@ default_token_ttl = "24h"
 # password = ""
 # from = "WireGuard VPN <noreply@example.com>"
 # starttls = true
+# TLS je vždy vyžadováno (port 465 = implicitní TLS); bez TLS jen relay na localhostu.
+# Přiložit .conf a QR kód (obsahují privátní klíč) — výchozí je poslat jen jednorázový odkaz.
+# attach_config = false
 
 [log]
 # Úroveň logování: debug, info, warn, error
