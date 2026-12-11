@@ -1,40 +1,29 @@
 package api
 
 import (
-	"archive/zip"
+	"bytes"
 	"fmt"
+	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 )
 
-func backupHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens *store.TokenStore) http.HandlerFunc {
+func backupHandler(peers *store.PeerStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Build the archive in memory first so that a failure results in an
+		// error response instead of a truncated download.
+		var buf bytes.Buffer
+		if err := store.WriteBackup(&buf, filepath.Dir(peers.Path())); err != nil {
+			slog.Error("backup", "err", err)
+			http.Error(w, "backup failed", http.StatusInternalServerError)
+			return
+		}
 		filename := fmt.Sprintf("wgmanage-backup-%s.zip", time.Now().Format("20060102-150405"))
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-
-		zw := zip.NewWriter(w)
-		defer zw.Close()
-
-		paths := []string{
-			peers.Path(),
-			filepath.Join(filepath.Dir(peers.Path()), "peers-secrets.yaml"),
-			filepath.Join(filepath.Dir(peers.Path()), "tokens.yaml"),
-		}
-		for _, p := range paths {
-			data, err := os.ReadFile(p)
-			if err != nil {
-				continue // skip missing files
-			}
-			f, err := zw.Create(filepath.Base(p))
-			if err != nil {
-				return
-			}
-			f.Write(data)
-		}
+		w.Write(buf.Bytes())
 	}
 }

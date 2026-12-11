@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/LivingLegendcz/wgmanage/internal/api"
-	"github.com/LivingLegendcz/wgmanage/internal/config"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
@@ -24,17 +24,30 @@ const (
 )
 
 // mockManager satisfies wg.ManagerIface without needing a real WireGuard kernel interface.
+// Handlers run concurrently, so the map is guarded by a mutex (the previous
+// unguarded map made `go test -race` fail).
 type mockManager struct {
+	mu         sync.Mutex
 	addedPeers map[string]wg.PeerConfig
 }
 
 func (m *mockManager) AddPeer(_ string, pc wg.PeerConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.addedPeers[pc.PublicKey] = pc
 	return nil
 }
 func (m *mockManager) RemovePeer(_, pubKey string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.addedPeers, pubKey)
 	return nil
+}
+func (m *mockManager) has(pubKey string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.addedPeers[pubKey]
+	return ok
 }
 func (m *mockManager) Stats(_ string) ([]wg.PeerStats, error) { return nil, nil }
 func (m *mockManager) DevicePublicKey(_ string) (string, error) {
@@ -67,8 +80,11 @@ func setupTestServer(t *testing.T) (*httptest.Server, *store.PeerStore, *store.S
 	mgr := &mockManager{addedPeers: make(map[string]wg.PeerConfig)}
 	recon := wg.NewReconciler(mgr, peers, secrets, dir)
 
-	srv := api.NewServer(peers, secrets, tokens, mgr, recon,
-		testAPIKey, nil, dir, testDomain, testMaster, config.SMTPConfig{}, config.ThreemaConfig{})
+	srv := api.NewServer(api.Options{
+		Peers: peers, Secrets: secrets, Tokens: tokens, Mgr: mgr, Recon: recon,
+		APIKey: testAPIKey, MasterSecret: testMaster,
+		PublicBaseURL: "https://" + testDomain,
+	})
 
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -188,20 +204,17 @@ func TestAddPeerAndToken(t *testing.T) {
 	}
 	t.Logf("✓ Claim stránka obsahuje jméno peera")
 
-	// ── 5. QR code PNG ─────────────────────────────────────────────────────
-	resp5, err := http.Get(ts.URL + "/claim/" + tokenStr + "/qr.png")
-	if err != nil {
-		t.Fatal(err)
+	// ── 5. GET claim page must NOT burn the token nor expose the key ──────
+	if bytes.Contains(body4, []byte("PrivateKey")) || bytes.Contains(body4, []byte("data:image/png")) {
+		t.Error("GET claim page must not contain the config or QR code")
 	}
-	if resp5.StatusCode != 200 {
-		b, _ := io.ReadAll(resp5.Body)
-		t.Fatalf("qr.png: want 200, got %d: %s", resp5.StatusCode, b)
+	if st, _, _ := tokens.Get(tokenStr); st.Used {
+		t.Error("GET claim page must not burn the token")
 	}
-	if ct := resp5.Header.Get("Content-Type"); ct != "image/png" {
-		t.Errorf("qr Content-Type: want image/png, got %s", ct)
+	resp5, _ := http.Get(ts.URL + "/claim/" + tokenStr + "/qr.png")
+	if resp5.StatusCode == http.StatusOK {
+		t.Error("qr.png endpoint must not serve the config anymore")
 	}
-	qrData, _ := io.ReadAll(resp5.Body)
-	t.Logf("✓ QR kód PNG (%d bytes)", len(qrData))
 
 	// ── 6. Download config (marks token used) ─────────────────────────────
 	req6, _ := http.NewRequest("GET", ts.URL+"/claim/"+tokenStr+"/download", nil)

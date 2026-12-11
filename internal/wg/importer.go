@@ -13,9 +13,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
+	"github.com/LivingLegendcz/wgmanage/internal/validate"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
+
+// ImportedWithoutKeyNote marks peers imported without their private key.
+const ImportedWithoutKeyNote = "Importováno z běžícího WireGuard. Privátní klíč není dostupný — pro vydání nové konfigurace peer smažte a přidejte znovu."
+
+func isZeroKey(k wgtypes.Key) bool { return k == wgtypes.Key{} }
 
 // ImportResult describes what was imported from a running WireGuard interface.
 type ImportResult struct {
@@ -26,11 +32,12 @@ type ImportResult struct {
 
 // clientConf holds parsed data from a client .conf file.
 type clientConf struct {
-	PrivateKey string
-	PublicKey  string // computed from PrivateKey
-	Address    string
-	DNS        string
-	Name       string // filename without .conf
+	PrivateKey   string
+	PresharedKey string
+	PublicKey    string // computed from PrivateKey
+	Address      string
+	DNS          string
+	Name         string // filename without .conf
 }
 
 // ImportFromKernel reads running WireGuard interfaces and imports their state.
@@ -102,8 +109,7 @@ func importDevice(
 
 	// Store server private key
 	privKeyStr := dev.PrivateKey.String()
-	zeroKey := strings.Repeat("A", 43) + "="
-	if privKeyStr != "" && privKeyStr != zeroKey {
+	if !isZeroKey(dev.PrivateKey) {
 		if err := secrets.Set("server-"+ifaceName, &model.Secret{PrivateKey: privKeyStr}); err != nil {
 			return nil, fmt.Errorf("store server key: %w", err)
 		}
@@ -149,49 +155,52 @@ func importDevice(
 			continue
 		}
 		if len(kp.AllowedIPs) == 0 {
-			slog.Warn("import: peer has no allowed IPs, skipping", "pubkey", pubKey[:8])
+			slog.Warn("import: peer has no allowed IPs, skipping", "pubkey", shortKey(pubKey))
 			continue
 		}
-		allowedIP := kp.AllowedIPs[0].String()
-
-		// Determine peer name and whether we have the private key
-		name := "imported-" + pubKey[:8]
-		notes := "Importováno z běžícího WireGuard. Privátní klíč není dostupný — pro vydání nové konfigurace peer smažte a přidejte znovu."
-		hasPrivKey := false
-
-		if cc, ok := clientConfs[pubKey]; ok {
-			// Found client .conf with private key — full import
-			if err := secrets.Set(uuid.New().String(), &model.Secret{
-				PrivateKey: cc.PrivateKey,
-			}); err == nil {
-				hasPrivKey = true
-				notes = fmt.Sprintf("Importováno z %s.conf — plně spravováno.", cc.Name)
-				if cc.Name != "" {
-					name = cc.Name
-				}
-			}
+		// Keep every AllowedIP (site-to-site routes); the first one is the
+		// peer's own tunnel address.
+		ips := make([]string, 0, len(kp.AllowedIPs))
+		for _, n := range kp.AllowedIPs {
+			ips = append(ips, n.String())
 		}
-
-		// Use nice name from IP if no conf filename
-		if !hasPrivKey {
-			if addr, err := netip.ParsePrefix(allowedIP); err == nil {
-				name = "imported-" + addr.Addr().String()
-			}
-		}
+		allowedIP := strings.Join(ips, ", ")
 
 		peer := model.Peer{
 			ID:         uuid.New().String(),
-			Name:       name,
 			PublicKey:  pubKey,
 			AllowedIPs: allowedIP,
 			Enabled:    true,
 			CreatedAt:  time.Now().UTC(),
-			Notes:      notes,
 		}
 
-		// Store private key under peer ID if we found it
-		if cc, ok := clientConfs[pubKey]; ok && hasPrivKey {
-			secrets.Set(peer.ID, &model.Secret{PrivateKey: cc.PrivateKey})
+		sec := &model.Secret{}
+		if !isZeroKey(kp.PresharedKey) {
+			sec.PresharedKey = kp.PresharedKey.String()
+		}
+		cc, hasPrivKey := clientConfs[pubKey]
+		if hasPrivKey {
+			sec.PrivateKey = cc.PrivateKey
+			if sec.PresharedKey == "" {
+				sec.PresharedKey = cc.PresharedKey
+			}
+			// The file name becomes the peer name and ends up in the server
+			// config as a comment — sanitize it (no newlines etc.).
+			peer.Name = validate.SanitizePeerName(cc.Name, "imported-"+peer.PrimaryIP())
+			peer.Notes = fmt.Sprintf("Importováno z %s.conf — plně spravováno.", peer.Name)
+		} else {
+			peer.Name = "imported-" + peer.PrimaryIP()
+			peer.Notes = ImportedWithoutKeyNote
+		}
+
+		// Store private key and/or preshared key under the peer ID. The PSK
+		// must be kept even for peers without a private key, otherwise the
+		// regenerated server config drops it and the client cannot connect.
+		if sec.PrivateKey != "" || sec.PresharedKey != "" {
+			if err := secrets.Set(peer.ID, sec); err != nil {
+				slog.Warn("import: store secret failed", "pubkey", shortKey(pubKey), "err", err)
+				continue
+			}
 		}
 
 		pf2, err := peers.Load()
@@ -205,15 +214,12 @@ func importDevice(
 			continue
 		}
 		if err := peers.AddPeer(ifaceName, ifacePtr, peer); err != nil {
-			slog.Warn("import: add peer failed", "pubkey", pubKey[:8], "err", err)
+			slog.Warn("import: add peer failed", "pubkey", shortKey(pubKey), "err", err)
+			_ = secrets.Delete(peer.ID)
 			continue
 		}
 
-		if hasPrivKey {
-			slog.Info("import: peer fully imported (with private key)", "name", name, "ip", allowedIP)
-		} else {
-			slog.Info("import: peer imported (public key only)", "name", name, "ip", allowedIP)
-		}
+		slog.Info("import: peer imported", "name", peer.Name, "ip", allowedIP, "private_key", hasPrivKey, "psk", sec.PresharedKey != "")
 		imported = append(imported, peer)
 	}
 
@@ -254,7 +260,7 @@ func scanClientConfs(wgCfgDir string) map[string]*clientConf {
 			cc.PublicKey = pub
 			cc.Name = strings.TrimSuffix(e.Name(), ".conf")
 			result[pub] = cc
-			slog.Debug("import: found client conf", "file", e.Name(), "pubkey", pub[:8])
+			slog.Debug("import: found client conf", "file", e.Name(), "pubkey", shortKey(pub))
 		}
 	}
 	return result
@@ -271,7 +277,6 @@ func parseClientConf(path string) *clientConf {
 
 	cc := &clientConf{}
 	section := ""
-	hasEndpoint := false
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
@@ -305,18 +310,18 @@ func parseClientConf(path string) *clientConf {
 				cc.DNS = val
 			}
 		case "[peer]":
-			if key == "endpoint" {
-				hasEndpoint = true
+			if key == "presharedkey" {
+				if _, err := wgtypes.ParseKey(val); err == nil {
+					cc.PresharedKey = val
+				}
 			}
 		}
 	}
 
-	// Must have a private key to be useful; endpoint confirms it's a client config
+	// Must have a private key to be useful.
 	if cc.PrivateKey == "" {
 		return nil
 	}
-	// Server configs don't have Endpoint in [Peer] section
-	_ = hasEndpoint // even without endpoint, if there's a private key we can use it
 	return cc
 }
 

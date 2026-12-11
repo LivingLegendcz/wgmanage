@@ -1,50 +1,49 @@
 package api
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
+	"net/url"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/notify"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
+	"github.com/LivingLegendcz/wgmanage/internal/token"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
 )
 
 type TokensHandler struct {
-	peers        *store.PeerStore
-	secrets      *store.SecretStore
-	tokens       *store.TokenStore
-	mgr          wg.ManagerIface
-	masterSecret string
-	domain       string
+	peers         *store.PeerStore
+	secrets       *store.SecretStore
+	tokens        *store.TokenStore
+	mgr           wg.ManagerIface
+	masterSecret  string
+	publicBaseURL string
+	defaultTTL    time.Duration
 }
 
-func NewTokensHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens *store.TokenStore, mgr wg.ManagerIface, masterSecret, domain string) *TokensHandler {
+func NewTokensHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens *store.TokenStore, mgr wg.ManagerIface, masterSecret, publicBaseURL string, defaultTTL time.Duration) *TokensHandler {
 	return &TokensHandler{
-		peers:        peers,
-		secrets:      secrets,
-		tokens:       tokens,
-		mgr:          mgr,
-		masterSecret: masterSecret,
-		domain:       domain,
+		peers:         peers,
+		secrets:       secrets,
+		tokens:        tokens,
+		mgr:           mgr,
+		masterSecret:  masterSecret,
+		publicBaseURL: publicBaseURL,
+		defaultTTL:    defaultTTL,
 	}
 }
 
 type createTokenRequest struct {
-	Delivery string `json:"delivery"` // link, email, threema, qr
-	TTLHours int    `json:"ttl_hours"`
+	TTLHours int `json:"ttl_hours"`
 }
 
 func (h *TokensHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -52,325 +51,318 @@ func (h *TokensHandler) Create(w http.ResponseWriter, r *http.Request) {
 	peerID := chi.URLParam(r, "peer")
 
 	var req createTokenRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, err, 400)
+	if err := decodeJSON(r, &req); err != nil {
+		jsonError(w, err, http.StatusBadRequest)
 		return
 	}
-	if req.TTLHours == 0 {
-		req.TTLHours = 24
-	}
-
-	// Verify peer exists
-	pf, err := h.peers.Load()
-	if err != nil {
-		jsonError(w, err, 500)
-		return
-	}
-	if _, ok := pf.Interfaces[ifaceName]; !ok {
-		jsonError(w, fmt.Errorf("interface not found"), 404)
-		return
-	}
-	var found bool
-	for _, p := range pf.Interfaces[ifaceName].Peers {
-		if p.ID == peerID {
-			found = true
-			break
+	ttl := h.defaultTTL
+	if req.TTLHours != 0 {
+		ttl = time.Duration(req.TTLHours) * time.Hour
+		if req.TTLHours < 1 || ttl > store.MaxTokenTTL {
+			jsonError(w, fmt.Errorf("ttl_hours must be between 1 and %d", int(store.MaxTokenTTL.Hours())), http.StatusBadRequest)
+			return
 		}
 	}
-	if !found {
-		jsonError(w, fmt.Errorf("peer not found"), 404)
+
+	if _, status, err := loadPeer(h.peers, ifaceName, peerID); err != nil {
+		jsonError(w, err, status)
 		return
 	}
 
-	tokenStr, err := h.generateToken(peerID)
+	tokenStr, t, err := h.tokens.Issue(peerID, h.masterSecret, ttl)
 	if err != nil {
-		jsonError(w, err, 500)
+		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
-
-	t := model.Token{
-		ID:        tokenStr[:8],
-		PeerID:    peerID,
-		Token:     tokenStr,
-		ExpiresAt: time.Now().Add(time.Duration(req.TTLHours) * time.Hour),
-		Used:      false,
-	}
-	if err := h.tokens.Add(t); err != nil {
-		jsonError(w, err, 500)
-		return
-	}
-
-	claimURL := buildClaimURL(r, h.domain, tokenStr)
 	jsonOK(w, map[string]string{
-		"token":     tokenStr,
-		"claim_url": claimURL,
+		"id":         t.ID,
+		"token":      tokenStr,
+		"claim_url":  ClaimURL(r, h.publicBaseURL, tokenStr),
 		"expires_at": t.ExpiresAt.Format(time.RFC3339),
 	})
 }
 
+// List returns token metadata (ID, expiry, used) — never the token itself.
 func (h *TokensHandler) List(w http.ResponseWriter, r *http.Request) {
 	peerID := chi.URLParam(r, "peer")
 	toks, err := h.tokens.ForPeer(peerID)
 	if err != nil {
-		jsonError(w, err, 500)
+		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
 	jsonOK(w, toks)
 }
 
+// Revoke invalidates a token by its ID (as returned by Create/List).
 func (h *TokensHandler) Revoke(w http.ResponseWriter, r *http.Request) {
-	tokenStr := chi.URLParam(r, "token")
-	if err := h.tokens.Revoke(tokenStr); err != nil {
-		jsonError(w, err, 404)
+	if err := h.tokens.Revoke(chi.URLParam(r, "id")); err != nil {
+		jsonError(w, err, http.StatusNotFound)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ClaimPage renders the public claim page (QR + download button).
-func (h *TokensHandler) ClaimPage(w http.ResponseWriter, r *http.Request) {
-	tokenStr := chi.URLParam(r, "token")
-	t, ok, err := h.tokens.Get(tokenStr)
-	if err != nil || !ok || t.Used || time.Now().After(t.ExpiresAt) {
-		http.Error(w, "link expired or already used", http.StatusGone)
-		return
-	}
-	if !h.verifyTokenHMAC(tokenStr, t.PeerID) {
-		slog.Warn("claim page: HMAC verification failed", "token_id", t.ID, "ip", r.RemoteAddr)
-		http.Error(w, "invalid token", http.StatusForbidden)
-		return
-	}
-
-	pf, err := h.peers.Load()
+// validToken checks that tok exists, is unused, unexpired and correctly signed.
+func (h *TokensHandler) validToken(w http.ResponseWriter, r *http.Request, tok string) (model.Token, bool) {
+	t, ok, err := h.tokens.Get(tok)
 	if err != nil {
-		http.Error(w, "server error", 500)
-		return
+		http.Error(w, "server error", http.StatusInternalServerError)
+		return t, false
 	}
-	peer, iface := h.findPeer(pf, t.PeerID)
-	if peer == nil {
-		http.Error(w, "peer not found", 404)
-		return
+	if !ok || t.Used || time.Now().After(t.ExpiresAt) {
+		http.Error(w, "link expired or already used", http.StatusGone)
+		return t, false
 	}
-
-	tmpl := template.Must(template.New("claim").Parse(claimPageHTML))
-	tmpl.Execute(w, map[string]any{
-		"PeerName":  peer.Name,
-		"Token":     tokenStr,
-		"ExpiresAt": t.ExpiresAt.Format("2 Jan 2006 15:04 MST"),
-		"Endpoint":  iface.Endpoint,
-	})
+	if !token.Verify(tok, t.PeerID, h.masterSecret) {
+		slog.Warn("claim: HMAC verification failed (possible tokens.yaml tampering)", "token_id", t.ID, "ip", clientIP(r))
+		http.Error(w, "invalid token", http.StatusForbidden)
+		return t, false
+	}
+	return t, true
 }
 
-// ClaimDownload serves the .conf file and marks the token as used atomically.
-func (h *TokensHandler) ClaimDownload(w http.ResponseWriter, r *http.Request) {
-	tokenStr := chi.URLParam(r, "token")
-
-	// Claim atomically first — if this succeeds, the token is burned.
-	t, ok, err := h.tokens.Claim(tokenStr)
+// renderForToken renders the client config for the token's peer.
+func (h *TokensHandler) renderForToken(w http.ResponseWriter, t model.Token) (string, *model.Peer, *model.Interface, bool) {
+	pf, err := h.peers.Load()
 	if err != nil {
-		http.Error(w, "server error", 500)
-		return
+		http.Error(w, "server error", http.StatusInternalServerError)
+		return "", nil, nil, false
+	}
+	iface := findPeerIface(pf, t.PeerID)
+	if iface == nil {
+		http.Error(w, "peer not found", http.StatusNotFound)
+		return "", nil, nil, false
+	}
+	conf, peer, err := wg.ClientConfig(iface, t.PeerID, h.secrets, h.mgr)
+	if err != nil {
+		slog.Error("claim: render config", "token_id", t.ID, "err", err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, wg.ErrNoServerKey) {
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, "configuration unavailable", status)
+		return "", nil, nil, false
+	}
+	return conf, peer, iface, true
+}
+
+// burn marks the token used. Called only after the config has been rendered
+// successfully, so a server-side failure does not destroy the link; if two
+// requests race, only the one that wins the atomic Claim gets the config.
+func (h *TokensHandler) burn(w http.ResponseWriter, tok string) bool {
+	_, ok, err := h.tokens.Claim(tok)
+	if err != nil {
+		http.Error(w, "server error", http.StatusInternalServerError)
+		return false
 	}
 	if !ok {
 		http.Error(w, "link expired or already used", http.StatusGone)
-		return
+		return false
 	}
-	// Verify HMAC after claim — defends against injected tokens in tokens.yaml.
-	if !h.verifyTokenHMAC(tokenStr, t.PeerID) {
-		slog.Error("claim download: HMAC verification failed (possible tokens.yaml tampering)", "token_id", t.ID, "ip", r.RemoteAddr)
-		http.Error(w, "invalid token", http.StatusForbidden)
-		return
-	}
+	return true
+}
 
+// ClaimPage (GET) shows a confirmation page without any secret material.
+// Link previews (mail clients, messengers) only issue GETs, so they can
+// neither burn the link nor obtain the private key.
+func (h *TokensHandler) ClaimPage(w http.ResponseWriter, r *http.Request) {
+	tok := chi.URLParam(r, "token")
+	t, ok := h.validToken(w, r, tok)
+	if !ok {
+		return
+	}
 	pf, err := h.peers.Load()
 	if err != nil {
-		http.Error(w, "server error", 500)
+		http.Error(w, "server error", http.StatusInternalServerError)
 		return
 	}
-	peer, iface := h.findPeer(pf, t.PeerID)
-	if peer == nil {
-		http.Error(w, "peer not found", 404)
+	iface := findPeerIface(pf, t.PeerID)
+	if iface == nil {
+		http.Error(w, "peer not found", http.StatusNotFound)
 		return
 	}
-	sec, err := h.secrets.Get(peer.ID)
-	if err != nil {
-		http.Error(w, "server error", 500)
-		return
+	peer := wg.FindPeer(iface, t.PeerID)
+	setNoStore(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := claimPageTmpl.Execute(w, map[string]any{
+		"PeerName":  peer.Name,
+		"Token":     tok,
+		"ExpiresAt": t.ExpiresAt.Format("2 Jan 2006 15:04 MST"),
+	}); err != nil {
+		slog.Error("claim page render", "err", err)
 	}
-	serverPubKey, err := h.mgr.DevicePublicKey(iface.Name)
-	if err != nil {
-		if iface.ServerPublicKey != "" {
-			serverPubKey = iface.ServerPublicKey
-		} else {
-			http.Error(w, "server public key unavailable", 503)
-			return
-		}
-	}
-	conf, err := wg.RenderClientConf(iface, peer, sec, serverPubKey)
-	if err != nil {
-		http.Error(w, "server error", 500)
-		return
-	}
+}
 
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="wg0-%s.conf"`, peer.Name))
+// ClaimConfirm (POST) burns the token and returns the config exactly once:
+// QR code and download are embedded in this single response.
+func (h *TokensHandler) ClaimConfirm(w http.ResponseWriter, r *http.Request) {
+	tok := chi.URLParam(r, "token")
+	t, ok := h.validToken(w, r, tok)
+	if !ok {
+		return
+	}
+	conf, peer, iface, ok := h.renderForToken(w, t)
+	if !ok {
+		return
+	}
+	png, err := notify.RenderQRPNG(conf)
+	if err != nil {
+		http.Error(w, "qr error", http.StatusInternalServerError)
+		return
+	}
+	if !h.burn(w, tok) {
+		return
+	}
+	setNoStore(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := claimResultTmpl.Execute(w, map[string]any{
+		"PeerName": peer.Name,
+		"QR":       template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(png)),
+		"Download": template.URL("data:text/plain;charset=utf-8;base64," + base64.StdEncoding.EncodeToString([]byte(conf))),
+		"FileName": wg.ConfFileName(iface.Name, peer.Name),
+		"Config":   conf,
+	}); err != nil {
+		slog.Error("claim result render", "err", err)
+	}
+}
+
+// ClaimDownload serves the .conf file directly (for curl/scripts) and burns
+// the token.
+func (h *TokensHandler) ClaimDownload(w http.ResponseWriter, r *http.Request) {
+	tok := chi.URLParam(r, "token")
+	t, ok := h.validToken(w, r, tok)
+	if !ok {
+		return
+	}
+	conf, peer, iface, ok := h.renderForToken(w, t)
+	if !ok {
+		return
+	}
+	if !h.burn(w, tok) {
+		return
+	}
+	setNoStore(w)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, wg.ConfFileName(iface.Name, peer.Name)))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(conf))
 }
 
-// ClaimQR returns a QR code PNG for the claim page (inline in browser).
-func (h *TokensHandler) ClaimQR(w http.ResponseWriter, r *http.Request) {
-	tokenStr := chi.URLParam(r, "token")
-	t, ok, err := h.tokens.Get(tokenStr)
-	if err != nil || !ok || t.Used || time.Now().After(t.ExpiresAt) {
-		http.Error(w, "link expired or already used", http.StatusGone)
-		return
-	}
-	if !h.verifyTokenHMAC(tokenStr, t.PeerID) {
-		slog.Warn("claim qr: HMAC verification failed", "token_id", t.ID, "ip", r.RemoteAddr)
-		http.Error(w, "invalid token", http.StatusForbidden)
-		return
-	}
-
-	pf, err := h.peers.Load()
-	if err != nil {
-		http.Error(w, "server error", 500)
-		return
-	}
-	peer, iface := h.findPeer(pf, t.PeerID)
-	if peer == nil {
-		http.Error(w, "peer not found", 404)
-		return
-	}
-	sec, err := h.secrets.Get(peer.ID)
-	if err != nil {
-		http.Error(w, "server error", 500)
-		return
-	}
-	serverPubKey, err := h.mgr.DevicePublicKey(iface.Name)
-	if err != nil {
-		if iface.ServerPublicKey != "" {
-			serverPubKey = iface.ServerPublicKey
-		} else {
-			http.Error(w, "server public key unavailable", 503)
-			return
-		}
-	}
-	conf, err := wg.RenderClientConf(iface, peer, sec, serverPubKey)
-	if err != nil {
-		http.Error(w, "server error", 500)
-		return
-	}
-
-	png, err := notify.RenderQRPNG(conf)
-	if err != nil {
-		http.Error(w, "qr error", 500)
-		return
-	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Write(png)
+func setNoStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
 }
 
-func (h *TokensHandler) generateToken(peerID string) (string, error) {
-	nonce := make([]byte, 16)
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
+// ClaimURL builds the public claim link. publicBaseURL (scheme://host[:port])
+// is preferred; without it the URL is derived from the request.
+func ClaimURL(r *http.Request, publicBaseURL, tok string) string {
+	if publicBaseURL != "" {
+		return publicBaseURL + "/claim/" + url.PathEscape(tok)
 	}
-	mac := hmac.New(sha256.New, []byte(h.masterSecret))
-	mac.Write(nonce)
-	mac.Write([]byte(peerID))
-	sig := mac.Sum(nil)
-	payload := append(nonce, sig...)
-	return base64.RawURLEncoding.EncodeToString(payload), nil
+	scheme := "http"
+	if r != nil && r.TLS != nil {
+		scheme = "https"
+	}
+	host := "localhost"
+	if r != nil && r.Host != "" {
+		host = r.Host
+	}
+	return fmt.Sprintf("%s://%s/claim/%s", scheme, host, url.PathEscape(tok))
 }
 
-// verifyTokenHMAC verifies the HMAC signature of a token given the peer ID.
-// Prevents forged tokens from being accepted even if tokens.yaml is compromised.
-func (h *TokensHandler) verifyTokenHMAC(tokenStr, peerID string) bool {
-	data, err := base64.RawURLEncoding.DecodeString(tokenStr)
-	if err != nil || len(data) < 48 { // 16 nonce + 32 sha256
-		return false
-	}
-	nonce, sig := data[:16], data[16:]
-	mac := hmac.New(sha256.New, []byte(h.masterSecret))
-	mac.Write(nonce)
-	mac.Write([]byte(peerID))
-	expected := mac.Sum(nil)
-	return subtle.ConstantTimeCompare(sig, expected) == 1
-}
-
-// buildClaimURL constructs the claim URL.
-// If publicHost is a domain → https://domain/claim/token
-// If publicHost is a plain IP → http://ip:port/claim/token (port from listen address)
-// Fallback → uses r.Host (whatever the client connected to)
-func buildClaimURL(r *http.Request, publicHost, token string) string {
+// PublicBaseURL computes scheme://host[:port] for claim links from the public
+// host and the address the claim pages are served on.
+func PublicBaseURL(publicHost, listenAddr string, tls bool) string {
 	if publicHost == "" {
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		host := r.Host
-		if host == "" {
-			host = "localhost"
-		}
-		return fmt.Sprintf("%s://%s/claim/%s", scheme, host, token)
+		return ""
 	}
-	ip := net.ParseIP(publicHost)
-	if ip == nil {
-		// hostname → HTTPS
-		return fmt.Sprintf("https://%s/claim/%s", publicHost, token)
+	scheme, defPort := "https", "443"
+	if !tls {
+		scheme, defPort = "http", "80"
 	}
-	// raw IP → HTTP + port
 	host := publicHost
-	if ip.To4() == nil {
-		// IPv6 needs brackets
+	if ip := net.ParseIP(publicHost); ip != nil && ip.To4() == nil {
 		host = "[" + publicHost + "]"
 	}
-	if !strings.Contains(host, ":") {
-		if _, port, err := net.SplitHostPort(r.Host); err == nil && port != "" {
-			host = host + ":" + port
-		}
+	if _, port, err := net.SplitHostPort(listenAddr); err == nil && port != "" && port != defPort {
+		host += ":" + port
 	}
-	return fmt.Sprintf("http://%s/claim/%s", host, token)
+	return scheme + "://" + host
 }
 
-func (h *TokensHandler) findPeer(pf *store.PeersFile, peerID string) (*model.Peer, *model.Interface) {
+func findPeerIface(pf *store.PeersFile, peerID string) *model.Interface {
 	for _, iface := range pf.Interfaces {
-		for i := range iface.Peers {
-			if iface.Peers[i].ID == peerID {
-				return &iface.Peers[i], iface
-			}
+		if wg.FindPeer(iface, peerID) != nil {
+			return iface
 		}
 	}
-	return nil, nil
+	return nil
 }
 
-const claimPageHTML = `<!DOCTYPE html>
-<html lang="cs">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WireGuard – {{ .PeerName }}</title>
-<style>
+func decodeJSON(r *http.Request, v any) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+const claimStyle = `<style>
 body { font-family: system-ui, sans-serif; max-width: 480px; margin: 60px auto; padding: 0 20px; text-align: center; background: #f8f9fa; }
 h1 { color: #212529; }
 .card { background: white; border-radius: 12px; padding: 32px; box-shadow: 0 2px 8px rgba(0,0,0,.1); }
 .qr { margin: 24px 0; }
 .qr img { width: 240px; height: 240px; border: 1px solid #dee2e6; border-radius: 8px; }
-.btn { display: inline-block; padding: 12px 28px; background: #0d6efd; color: white; border-radius: 8px; text-decoration: none; font-size: 1rem; margin-top: 16px; }
+.btn { display: inline-block; padding: 12px 28px; background: #0d6efd; color: white; border: 0; border-radius: 8px; text-decoration: none; font-size: 1rem; margin-top: 16px; cursor: pointer; }
 .btn:hover { background: #0b5ed7; }
-.expires { color: #6c757d; font-size: .875rem; margin-top: 16px; }
-</style>
+.muted { color: #6c757d; font-size: .875rem; margin-top: 16px; }
+pre { text-align: left; background: #f1f3f5; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: .75rem; }
+</style>`
+
+var claimPageTmpl = template.Must(template.New("claim").Parse(`<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>WireGuard – {{ .PeerName }}</title>
+` + claimStyle + `
+</head>
+<body>
+<div class="card">
+<h1>VPN přístup</h1>
+<p>Konfigurace pro: <strong>{{ .PeerName }}</strong></p>
+<p>Odkaz je jednorázový. Po kliknutí se zobrazí QR kód a soubor ke stažení
+<strong>jen jednou</strong> – mějte připravenou aplikaci WireGuard.</p>
+<form method="post" action="/claim/{{ .Token }}">
+  <button class="btn" type="submit">Zobrazit konfiguraci</button>
+</form>
+<p class="muted">Platnost do: {{ .ExpiresAt }}</p>
+</div>
+</body>
+</html>`))
+
+var claimResultTmpl = template.Must(template.New("claimResult").Parse(`<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>WireGuard – {{ .PeerName }}</title>
+` + claimStyle + `
 </head>
 <body>
 <div class="card">
 <h1>VPN přístup</h1>
 <p>Konfigurace pro: <strong>{{ .PeerName }}</strong></p>
 <div class="qr">
-  <img src="/claim/{{ .Token }}/qr.png" alt="WireGuard QR kód">
+  <img src="{{ .QR }}" alt="WireGuard QR kód">
   <p>Naskenuj v aplikaci WireGuard</p>
 </div>
-<a class="btn" href="/claim/{{ .Token }}/download">⬇ Stáhnout konfiguraci</a>
-<p class="expires">Platnost do: {{ .ExpiresAt }}<br>Odkaz je jednorázový.</p>
+<a class="btn" href="{{ .Download }}" download="{{ .FileName }}">⬇ Stáhnout konfiguraci</a>
+<details class="muted"><summary>Zobrazit text konfigurace</summary><pre>{{ .Config }}</pre></details>
+<p class="muted">Odkaz byl použit a už nebude fungovat. Tuto stránku nesdílejte a po importu ji zavřete.</p>
 </div>
 </body>
-</html>`
+</html>`))

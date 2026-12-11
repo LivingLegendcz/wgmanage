@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,5 +155,47 @@ func TestTokenStore(t *testing.T) {
 	}
 	if ok2 {
 		t.Error("second claim should fail (token already used)")
+	}
+}
+
+func TestTokenStoreIssueStoresOnlyHash(t *testing.T) {
+	dir := t.TempDir()
+	tokens := store.NewTokenStore(dir)
+	tok, rec, err := tokens.Issue("peer-1", "master", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "tokens.yaml"))
+	if strings.Contains(string(raw), tok) {
+		t.Fatal("plaintext token written to tokens.yaml")
+	}
+	if got, ok, _ := tokens.Get(tok); !ok || got.ID != rec.ID {
+		t.Fatal("token lookup by plaintext failed")
+	}
+	if _, _, err := tokens.Issue("peer-1", "master", -time.Hour); err == nil {
+		t.Fatal("negative TTL accepted")
+	}
+	if _, _, err := tokens.Issue("peer-1", "master", 365*24*time.Hour); err == nil {
+		t.Fatal("excessive TTL accepted")
+	}
+	if err := tokens.Revoke(rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := tokens.Claim(tok); ok {
+		t.Fatal("revoked token claimed")
+	}
+}
+
+func TestWriteBackupFile(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "peers.yaml"), []byte("interfaces: {}\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "tokens.yaml"), []byte("tokens: []\n"), 0600)
+	out := filepath.Join(t.TempDir(), "b.zip")
+	if err := store.WriteBackupFile(out, dir); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(out)
+	if st.Mode().Perm() != 0600 {
+		t.Fatalf("backup permissions = %o, want 600", st.Mode().Perm())
 	}
 }

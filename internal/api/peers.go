@@ -1,42 +1,70 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
-	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
+	"github.com/LivingLegendcz/wgmanage/internal/validate"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
 )
+
+// OnlineThreshold is how recent the last handshake must be for "online".
+const OnlineThreshold = 3 * time.Minute
 
 type PeersHandler struct {
 	peers   *store.PeerStore
 	secrets *store.SecretStore
 	mgr     wg.ManagerIface
 	recon   *wg.Reconciler
-	wgCfgDir string
 }
 
-func NewPeersHandler(peers *store.PeerStore, secrets *store.SecretStore, mgr wg.ManagerIface, recon *wg.Reconciler, wgCfgDir string) *PeersHandler {
-	return &PeersHandler{peers: peers, secrets: secrets, mgr: mgr, recon: recon, wgCfgDir: wgCfgDir}
+func NewPeersHandler(peers *store.PeerStore, secrets *store.SecretStore, mgr wg.ManagerIface, recon *wg.Reconciler) *PeersHandler {
+	return &PeersHandler{peers: peers, secrets: secrets, mgr: mgr, recon: recon}
+}
+
+// loadPeer returns the interface and verifies that the peer exists, together
+// with the HTTP status to use on failure.
+func loadPeer(peers *store.PeerStore, ifaceName, peerID string) (*model.Interface, int, error) {
+	pf, err := peers.Load()
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	iface, ok := pf.Interfaces[ifaceName]
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("interface %s not found", ifaceName)
+	}
+	if peerID != "" && wg.FindPeer(iface, peerID) == nil {
+		return nil, http.StatusNotFound, wg.ErrPeerNotFound
+	}
+	return iface, 0, nil
+}
+
+func (h *PeersHandler) reconcile(op string) {
+	if err := h.recon.Reconcile(); err != nil {
+		slog.Warn("reconcile after "+op, "err", err)
+	}
+}
+
+func (h *PeersHandler) syncConf(ifaceName, op string) {
+	if err := h.recon.SyncConf(ifaceName); err != nil {
+		slog.Warn("sync server conf after "+op, "iface", ifaceName, "err", err)
+	}
 }
 
 func (h *PeersHandler) List(w http.ResponseWriter, r *http.Request) {
 	ifaceName := chi.URLParam(r, "iface")
-	pf, err := h.peers.Load()
+	iface, status, err := loadPeer(h.peers, ifaceName, "")
 	if err != nil {
-		jsonError(w, err, 500)
-		return
-	}
-	iface, ok := pf.Interfaces[ifaceName]
-	if !ok {
-		jsonError(w, fmt.Errorf("interface %s not found", ifaceName), 404)
+		jsonError(w, err, status)
 		return
 	}
 
@@ -62,9 +90,9 @@ func (h *PeersHandler) List(w http.ResponseWriter, r *http.Request) {
 			pr.LastHandshake = &s.LastHandshake
 			pr.RxBytes = s.RxBytes
 			pr.TxBytes = s.TxBytes
-			pr.Online = time.Since(s.LastHandshake) < 3*time.Minute
+			pr.Online = time.Since(s.LastHandshake) < OnlineThreshold
 		}
-		if _, err := h.secrets.Get(p.ID); err == nil {
+		if sec, err := h.secrets.Get(p.ID); err == nil && sec.PrivateKey != "" {
 			pr.HasPrivateKey = true
 		}
 		out[i] = pr
@@ -81,18 +109,22 @@ type addPeerRequest struct {
 func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	ifaceName := chi.URLParam(r, "iface")
 	var req addPeerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, err, 400)
+	if err := decodeJSON(r, &req); err != nil {
+		jsonError(w, err, http.StatusBadRequest)
 		return
 	}
-	if err := validatePeerName(req.Name); err != nil {
-		jsonError(w, err, 400)
+	if err := validate.PeerName(req.Name); err != nil {
+		jsonError(w, err, http.StatusBadRequest)
+		return
+	}
+	if _, status, err := loadPeer(h.peers, ifaceName, ""); err != nil {
+		jsonError(w, err, status)
 		return
 	}
 
 	kp, err := wg.GenerateKeyPair()
 	if err != nil {
-		jsonError(w, err, 500)
+		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
 
@@ -110,7 +142,7 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 		PrivateKey:   kp.PrivateKey,
 		PresharedKey: kp.PresharedKey,
 	}); err != nil {
-		jsonError(w, fmt.Errorf("store secret: %w", err), 500)
+		jsonError(w, fmt.Errorf("store secret: %w", err), http.StatusInternalServerError)
 		return
 	}
 
@@ -119,7 +151,7 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	allocatedIP, err := h.peers.AddPeerAutoIP(ifaceName, peer)
 	if err != nil {
 		_ = h.secrets.Delete(peer.ID) // rollback secret
-		jsonError(w, fmt.Errorf("store peer: %w", err), 500)
+		jsonError(w, fmt.Errorf("store peer: %w", err), http.StatusInternalServerError)
 		return
 	}
 	peer.AllowedIPs = allocatedIP
@@ -131,63 +163,61 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		slog.Warn("wgctrl add peer (will sync on reconcile)", "peer", peer.Name, "err", err)
 	}
-
-	if pf2, err := h.peers.Load(); err == nil {
-		if iface2, ok := pf2.Interfaces[ifaceName]; ok {
-			if err := wg.SyncServerConf(h.wgCfgDir, ifaceName, iface2, h.secrets); err != nil {
-				slog.Warn("sync server conf after add", "iface", ifaceName, "err", err)
-			}
-		}
-	}
+	h.syncConf(ifaceName, "add")
 
 	jsonOK(w, peer)
 }
 
 func (h *PeersHandler) Get(w http.ResponseWriter, r *http.Request) {
-	ifaceName := chi.URLParam(r, "iface")
-	peerID := chi.URLParam(r, "peer")
-
-	pf, err := h.peers.Load()
+	iface, status, err := loadPeer(h.peers, chi.URLParam(r, "iface"), chi.URLParam(r, "peer"))
 	if err != nil {
-		jsonError(w, err, 500)
+		jsonError(w, err, status)
 		return
 	}
-	iface, ok := pf.Interfaces[ifaceName]
-	if !ok {
-		jsonError(w, fmt.Errorf("interface %s not found", ifaceName), 404)
-		return
-	}
-	for _, p := range iface.Peers {
-		if p.ID == peerID {
-			jsonOK(w, p)
-			return
-		}
-	}
-	jsonError(w, fmt.Errorf("peer not found"), 404)
+	jsonOK(w, wg.FindPeer(iface, chi.URLParam(r, "peer")))
 }
 
 type patchPeerRequest struct {
-	Name      *string    `json:"name,omitempty"`
-	Enabled   *bool      `json:"enabled,omitempty"`
-	Notes     *string    `json:"notes,omitempty"`
-	ExpiresAt *time.Time `json:"expires_at"`
+	Name    *string `json:"name,omitempty"`
+	Enabled *bool   `json:"enabled,omitempty"`
+	Notes   *string `json:"notes,omitempty"`
+	// ExpiresAt distinguishes "field missing" (nil RawMessage → keep) from
+	// explicit `null` (→ clear expiry) and a timestamp (→ set).
+	ExpiresAt json.RawMessage `json:"expires_at,omitempty"`
 }
 
 func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	ifaceName := chi.URLParam(r, "iface")
 	peerID := chi.URLParam(r, "peer")
 	var req patchPeerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, err, 400)
+	if err := decodeJSON(r, &req); err != nil {
+		jsonError(w, err, http.StatusBadRequest)
+		return
+	}
+	if req.Name != nil {
+		if err := validate.PeerName(*req.Name); err != nil {
+			jsonError(w, err, http.StatusBadRequest)
+			return
+		}
+	}
+	setExpiry := req.ExpiresAt != nil
+	var expiresAt *time.Time
+	if setExpiry && !bytes.Equal(bytes.TrimSpace(req.ExpiresAt), []byte("null")) {
+		var t time.Time
+		if err := json.Unmarshal(req.ExpiresAt, &t); err != nil {
+			jsonError(w, fmt.Errorf("expires_at must be an RFC 3339 timestamp or null"), http.StatusBadRequest)
+			return
+		}
+		expiresAt = &t
+	}
+	if _, status, err := loadPeer(h.peers, ifaceName, peerID); err != nil {
+		jsonError(w, err, status)
 		return
 	}
 
 	var updated model.Peer
 	err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
 		if req.Name != nil {
-			if err := validatePeerName(*req.Name); err != nil {
-				return err
-			}
 			p.Name = *req.Name
 		}
 		if req.Enabled != nil {
@@ -196,18 +226,18 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		if req.Notes != nil {
 			p.Notes = *req.Notes
 		}
-		p.ExpiresAt = req.ExpiresAt // nil = unlimited (explicit null in JSON clears expiry)
+		if setExpiry {
+			p.ExpiresAt = expiresAt
+		}
 		updated = *p
 		return nil
 	})
 	if err != nil {
-		jsonError(w, err, 404)
+		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
 
-	// Sync kernel state
-	_ = h.recon.Reconcile()
-
+	h.reconcile("patch")
 	jsonOK(w, updated)
 }
 
@@ -215,48 +245,24 @@ func (h *PeersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	ifaceName := chi.URLParam(r, "iface")
 	peerID := chi.URLParam(r, "peer")
 
-	// Get public key before deleting
-	pf, err := h.peers.Load()
+	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
 	if err != nil {
-		jsonError(w, err, 500)
+		jsonError(w, err, status)
 		return
 	}
-	iface, ok := pf.Interfaces[ifaceName]
-	if !ok {
-		jsonError(w, fmt.Errorf("interface not found"), 404)
-		return
-	}
-	var pubKey string
-	for _, p := range iface.Peers {
-		if p.ID == peerID {
-			pubKey = p.PublicKey
-			break
-		}
-	}
-	if pubKey == "" {
-		jsonError(w, fmt.Errorf("peer not found"), 404)
-		return
-	}
+	pubKey := wg.FindPeer(iface, peerID).PublicKey
 
 	if err := h.peers.DeletePeer(ifaceName, peerID); err != nil {
-		jsonError(w, err, 500)
+		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if err := h.secrets.Delete(peerID); err != nil {
-		// Non-fatal — peer is already removed from yaml
-		_ = err
+		slog.Warn("delete peer: remove secret", "peer", peerID, "err", err)
 	}
-	if err := h.mgr.RemovePeer(ifaceName, pubKey); err != nil {
-		// Non-fatal if wg interface doesn't have the peer
-		_ = err
+	if err := h.mgr.RemovePeer(ifaceName, pubKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
+		slog.Warn("delete peer: remove from kernel", "peer", peerID, "err", err)
 	}
-
-	pf2, _ := h.peers.Load()
-	if pf2 != nil {
-		if iface2, ok := pf2.Interfaces[ifaceName]; ok {
-			_ = wg.SyncServerConf(h.wgCfgDir, ifaceName, iface2, h.secrets)
-		}
-	}
+	h.syncConf(ifaceName, "delete")
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -272,15 +278,18 @@ func (h *PeersHandler) Disable(w http.ResponseWriter, r *http.Request) {
 func (h *PeersHandler) setEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
 	ifaceName := chi.URLParam(r, "iface")
 	peerID := chi.URLParam(r, "peer")
-	err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
-		p.Enabled = enabled
-		return nil
-	})
-	if err != nil {
-		jsonError(w, err, 404)
+	if _, status, err := loadPeer(h.peers, ifaceName, peerID); err != nil {
+		jsonError(w, err, status)
 		return
 	}
-	_ = h.recon.Reconcile()
+	if err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
+		p.Enabled = enabled
+		return nil
+	}); err != nil {
+		jsonError(w, err, http.StatusInternalServerError)
+		return
+	}
+	h.reconcile("enable/disable")
 	jsonOK(w, map[string]bool{"enabled": enabled})
 }
 
@@ -289,51 +298,59 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 	ifaceName := chi.URLParam(r, "iface")
 	peerID := chi.URLParam(r, "peer")
 
-	kp, err := wg.GenerateKeyPair()
-	if err != nil {
-		jsonError(w, fmt.Errorf("generate keys: %w", err), 500)
+	// Verify the peer exists BEFORE touching secrets — otherwise an unknown ID
+	// leaves an orphaned secret behind.
+	if _, status, err := loadPeer(h.peers, ifaceName, peerID); err != nil {
+		jsonError(w, err, status)
 		return
 	}
 
-	// secrets.Set FIRST — if it fails, yaml is unchanged (no broken state)
+	kp, err := wg.GenerateKeyPair()
+	if err != nil {
+		jsonError(w, fmt.Errorf("generate keys: %w", err), http.StatusInternalServerError)
+		return
+	}
+	oldSecret, oldErr := h.secrets.Get(peerID)
+
 	if err := h.secrets.Set(peerID, &model.Secret{
 		PrivateKey:   kp.PrivateKey,
 		PresharedKey: kp.PresharedKey,
 	}); err != nil {
-		jsonError(w, fmt.Errorf("store new keys: %w", err), 500)
+		jsonError(w, fmt.Errorf("store new keys: %w", err), http.StatusInternalServerError)
 		return
 	}
 
-	var oldPubKey string
-	var allowedIP string
+	var old model.Peer
 	err = h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
-		oldPubKey = p.PublicKey
-		allowedIP = p.AllowedIPs
+		old = *p
 		p.PublicKey = kp.PublicKey
 		return nil
 	})
 	if err != nil {
-		jsonError(w, err, 404)
+		// Roll back the secret so that secrets and peers.yaml stay consistent.
+		if oldErr == nil {
+			_ = h.secrets.Set(peerID, oldSecret)
+		} else {
+			_ = h.secrets.Delete(peerID)
+		}
+		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
 
-	// Re-add peer in kernel with new public key
-	if oldPubKey != "" {
-		_ = h.mgr.RemovePeer(ifaceName, oldPubKey)
+	if old.PublicKey != "" {
+		_ = h.mgr.RemovePeer(ifaceName, old.PublicKey)
 	}
-	if err := h.mgr.AddPeer(ifaceName, wg.PeerConfig{
-		PublicKey:    kp.PublicKey,
-		PresharedKey: kp.PresharedKey,
-		AllowedIP:    allowedIP,
-	}); err != nil {
-		slog.Warn("rotate keys: wgctrl add (will sync on reconcile)", "peer", peerID, "err", err)
-	}
-
-	if pf2, err := h.peers.Load(); err == nil {
-		if iface2, ok := pf2.Interfaces[ifaceName]; ok {
-			_ = wg.SyncServerConf(h.wgCfgDir, ifaceName, iface2, h.secrets)
+	// A disabled peer must stay out of the kernel.
+	if old.Enabled {
+		if err := h.mgr.AddPeer(ifaceName, wg.PeerConfig{
+			PublicKey:    kp.PublicKey,
+			PresharedKey: kp.PresharedKey,
+			AllowedIP:    old.AllowedIPs,
+		}); err != nil {
+			slog.Warn("rotate keys: wgctrl add (will sync on reconcile)", "peer", peerID, "err", err)
 		}
 	}
+	h.syncConf(ifaceName, "rotate-keys")
 
 	jsonOK(w, map[string]string{
 		"public_key": kp.PublicKey,
@@ -345,65 +362,33 @@ func (h *PeersHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	ifaceName := chi.URLParam(r, "iface")
 	peerID := chi.URLParam(r, "peer")
 
-	conf, name, err := h.renderConf(ifaceName, peerID)
+	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
 	if err != nil {
-		jsonError(w, err, 404)
+		jsonError(w, err, status)
 		return
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="wg0-%s.conf"`, name))
+	conf, peer, err := wg.ClientConfig(iface, peerID, h.secrets, h.mgr)
+	if err != nil {
+		jsonError(w, err, configErrorStatus(err))
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, wg.ConfFileName(ifaceName, peer.Name)))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(conf))
 }
 
-func (h *PeersHandler) renderConf(ifaceName, peerID string) (string, string, error) {
-	pf, err := h.peers.Load()
-	if err != nil {
-		return "", "", err
+// configErrorStatus maps wg.ClientConfig errors to HTTP status codes.
+func configErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, wg.ErrPeerNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, wg.ErrNoPrivateKey):
+		return http.StatusConflict
+	case errors.Is(err, wg.ErrNoServerKey):
+		return http.StatusServiceUnavailable
+	default:
+		return http.StatusUnprocessableEntity
 	}
-	iface, ok := pf.Interfaces[ifaceName]
-	if !ok {
-		return "", "", fmt.Errorf("interface %s not found", ifaceName)
-	}
-	var peer *model.Peer
-	for i := range iface.Peers {
-		if iface.Peers[i].ID == peerID {
-			peer = &iface.Peers[i]
-			break
-		}
-	}
-	if peer == nil {
-		return "", "", fmt.Errorf("peer not found")
-	}
-	sec, err := h.secrets.Get(peerID)
-	if err != nil {
-		return "", "", fmt.Errorf("get secret: %w", err)
-	}
-	serverPubKey, err := h.mgr.DevicePublicKey(ifaceName)
-	if err != nil {
-		// Fallback: use stored public key from peers.yaml
-		if iface.ServerPublicKey != "" {
-			serverPubKey = iface.ServerPublicKey
-		} else {
-			return "", "", fmt.Errorf("get server public key: %w", err)
-		}
-	}
-	conf, err := wg.RenderClientConf(iface, peer, sec, serverPubKey)
-	return conf, peer.Name, err
-}
-
-func validatePeerName(name string) error {
-	if name == "" {
-		return fmt.Errorf("name is required")
-	}
-	if len(name) > 64 {
-		return fmt.Errorf("name must be 64 characters or fewer")
-	}
-	for _, r := range name {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' && r != '.' && r != ' ' {
-			return fmt.Errorf("name contains invalid character %q (allowed: letters, digits, - _ . space)", r)
-		}
-	}
-	return nil
 }
 
 func jsonOK(w http.ResponseWriter, v any) {
@@ -411,8 +396,15 @@ func jsonOK(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// jsonError writes {"error": "..."}; internal errors (500) are logged and a
+// generic message is returned so that file paths etc. do not leak.
 func jsonError(w http.ResponseWriter, err error, code int) {
+	msg := err.Error()
+	if code >= http.StatusInternalServerError && code != http.StatusBadGateway && code != http.StatusServiceUnavailable {
+		slog.Error("api internal error", "err", err)
+		msg = "internal server error"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }

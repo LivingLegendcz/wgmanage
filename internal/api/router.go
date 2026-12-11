@@ -3,6 +3,7 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -12,85 +13,94 @@ import (
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
 )
 
+// maxBodyBytes limits JSON request bodies (DoS protection).
+const maxBodyBytes = 64 << 10
+
+// Options holds everything the HTTP server needs.
+type Options struct {
+	Peers   *store.PeerStore
+	Secrets *store.SecretStore
+	Tokens  *store.TokenStore
+	Mgr     wg.ManagerIface
+	Recon   *wg.Reconciler
+
+	APIKey       string
+	AdminCIDRs   []string
+	MasterSecret string
+	// PublicBaseURL is the scheme://host[:port] under which claim links are
+	// reachable from the internet. Empty = derived from the request.
+	PublicBaseURL string
+	TokenTTL      time.Duration
+
+	SMTP    config.SMTPConfig
+	Threema config.ThreemaConfig
+}
+
 type Server struct {
-	peers      *store.PeerStore
-	secrets    *store.SecretStore
-	tokens     *store.TokenStore
-	mgr        wg.ManagerIface
-	recon      *wg.Reconciler
-	apiKey     string
-	adminCIDRs []string
-	wgCfgDir   string
-	domain     string
-	masterSecret string
-	smtp         config.SMTPConfig
-	threema      config.ThreemaConfig
+	o Options
 }
 
-func NewServer(
-	peers *store.PeerStore,
-	secrets *store.SecretStore,
-	tokens *store.TokenStore,
-	mgr wg.ManagerIface,
-	recon *wg.Reconciler,
-	apiKey string,
-	adminCIDRs []string,
-	wgCfgDir string,
-	domain string,
-	masterSecret string,
-	smtp config.SMTPConfig,
-	threema config.ThreemaConfig,
-) *Server {
-	return &Server{
-		peers:        peers,
-		secrets:      secrets,
-		tokens:       tokens,
-		mgr:          mgr,
-		recon:        recon,
-		apiKey:       apiKey,
-		adminCIDRs:   adminCIDRs,
-		wgCfgDir:     wgCfgDir,
-		domain:       domain,
-		masterSecret: masterSecret,
-		smtp:         smtp,
-		threema:      threema,
+func NewServer(o Options) *Server {
+	if o.TokenTTL <= 0 {
+		o.TokenTTL = 24 * time.Hour
 	}
+	return &Server{o: o}
 }
 
-func (s *Server) Handler() http.Handler {
+func (s *Server) baseRouter() *chi.Mux {
 	r := chi.NewRouter()
-
-	// Global middleware
+	// NOTE: middleware.RealIP is intentionally NOT used — it trusts
+	// X-Forwarded-For from any client, which bypassed the admin IP allowlist
+	// and the rate limiter.
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(requestLogger)
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeaders)
+	r.Use(MaxBody(maxBodyBytes))
 
-	// Health check (no auth)
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
 	})
+	return r
+}
 
-	// Public claim routes (rate-limited, no auth — token acts as credential)
-	th := NewTokensHandler(s.peers, s.secrets, s.tokens, s.mgr, s.masterSecret, s.domain)
+func (s *Server) mountClaim(r chi.Router) {
+	th := s.tokensHandler()
 	r.With(RateLimit(20)).Route("/claim", func(r chi.Router) {
 		r.Get("/{token}", th.ClaimPage)
+		r.Post("/{token}", th.ClaimConfirm)
 		r.Get("/{token}/download", th.ClaimDownload)
-		r.Get("/{token}/qr.png", th.ClaimQR)
 	})
+}
 
-	// Admin API (IP allowlist + bearer auth)
+func (s *Server) tokensHandler() *TokensHandler {
+	return NewTokensHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.MasterSecret, s.o.PublicBaseURL, s.o.TokenTTL)
+}
+
+// PublicHandler serves only the public claim pages. Use it on a listener
+// reachable from the internet while the admin UI stays on the VPN address.
+func (s *Server) PublicHandler() http.Handler {
+	r := s.baseRouter()
+	s.mountClaim(r)
+	return r
+}
+
+// Handler serves the admin API, the web UI and the claim pages.
+func (s *Server) Handler() http.Handler {
+	r := s.baseRouter()
+	s.mountClaim(r)
+
 	adminMiddleware := []func(http.Handler) http.Handler{
-		IPAllowlist(s.adminCIDRs),
+		IPAllowlist(s.o.AdminCIDRs),
 		RateLimit(200),
-		BearerAuth(s.apiKey),
+		BearerAuth(s.o.APIKey),
 	}
 
-	ih := NewInterfacesHandler(s.peers, s.secrets, s.mgr, s.wgCfgDir)
-	ph := NewPeersHandler(s.peers, s.secrets, s.mgr, s.recon, s.wgCfgDir)
-	sh := NewSendHandler(s.peers, s.secrets, s.tokens, s.mgr, s.smtp, s.threema, s.domain, s.masterSecret)
+	th := s.tokensHandler()
+	ih := NewInterfacesHandler(s.o.Peers, s.o.Secrets, s.o.Recon)
+	ph := NewPeersHandler(s.o.Peers, s.o.Secrets, s.o.Mgr, s.o.Recon)
+	sh := NewSendHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.SMTP, s.o.Threema, s.o.PublicBaseURL, s.o.MasterSecret, s.o.TokenTTL)
 
 	r.With(adminMiddleware...).Route("/api/v1", func(r chi.Router) {
 		r.Get("/interfaces", ih.List)
@@ -112,15 +122,27 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/interfaces/{iface}/peers/{peer}/send/threema", sh.SendThreema)
 		r.Post("/interfaces/{iface}/peers/{peer}/tokens", th.Create)
 		r.Get("/interfaces/{iface}/peers/{peer}/tokens", th.List)
-		r.Delete("/tokens/{token}", th.Revoke)
+		r.Delete("/tokens/{id}", th.Revoke)
 
-		r.Get("/backup", backupHandler(s.peers, s.secrets, s.tokens))
+		r.Get("/backup", backupHandler(s.o.Peers))
 	})
 
 	// Embedded web UI — served without auth (JS prompts for API key, only /api/v1/* requires auth)
 	r.Handle("/*", webUIHandler())
 
 	return r
+}
+
+// logPath hides claim tokens: a full /claim/<token> path in the journal is a
+// working one-time link.
+func logPath(p string) string {
+	if rest, ok := strings.CutPrefix(p, "/claim/"); ok {
+		if _, suffix, found := strings.Cut(rest, "/"); found {
+			return "/claim/***/" + suffix
+		}
+		return "/claim/***"
+	}
+	return p
 }
 
 func requestLogger(next http.Handler) http.Handler {
@@ -130,10 +152,10 @@ func requestLogger(next http.Handler) http.Handler {
 		next.ServeHTTP(ww, r)
 		slog.Info("http",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", logPath(r.URL.Path),
 			"status", ww.Status(),
 			"duration_ms", time.Since(start).Milliseconds(),
-			"ip", r.RemoteAddr,
+			"ip", clientIP(r),
 		)
 	})
 }
@@ -142,9 +164,11 @@ func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "same-origin")
-		w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }

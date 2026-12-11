@@ -3,6 +3,7 @@ package wg
 import (
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,7 +31,7 @@ func (m *Manager) Close() error {
 type PeerConfig struct {
 	PublicKey    string
 	PresharedKey string
-	AllowedIP    string // e.g. "10.10.0.5/32"
+	AllowedIP    string // e.g. "10.10.0.5/32" or a comma separated list
 }
 
 func (m *Manager) AddPeer(iface string, pc PeerConfig) error {
@@ -56,11 +57,13 @@ func (m *Manager) AddPeer(iface string, pc PeerConfig) error {
 		cfg.PresharedKey = &psk
 	}
 
-	_, ipNet, err := net.ParseCIDR(pc.AllowedIP)
-	if err != nil {
-		return fmt.Errorf("parse allowed IP %s: %w", pc.AllowedIP, err)
+	for _, part := range strings.Split(pc.AllowedIP, ",") {
+		_, ipNet, err := net.ParseCIDR(strings.TrimSpace(part))
+		if err != nil {
+			return fmt.Errorf("parse allowed IP %s: %w", part, err)
+		}
+		cfg.AllowedIPs = append(cfg.AllowedIPs, *ipNet)
 	}
-	cfg.AllowedIPs = []net.IPNet{*ipNet}
 
 	return m.client.ConfigureDevice(iface, wgtypes.Config{Peers: []wgtypes.PeerConfig{cfg}})
 }

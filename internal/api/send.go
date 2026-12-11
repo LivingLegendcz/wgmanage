@@ -1,32 +1,35 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/mail"
+	"regexp"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
-	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/notify"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
 )
 
+var threemaIDRe = regexp.MustCompile(`^[0-9A-Z*][0-9A-Z]{7}$`)
+
 type SendHandler struct {
-	peers   *store.PeerStore
-	secrets *store.SecretStore
-	tokens  *store.TokenStore
-	mgr     wg.ManagerIface
-	smtp    config.SMTPConfig
-	threema config.ThreemaConfig
-	domain  string
-	master  string
+	peers         *store.PeerStore
+	secrets       *store.SecretStore
+	tokens        *store.TokenStore
+	mgr           wg.ManagerIface
+	smtp          config.SMTPConfig
+	threema       config.ThreemaConfig
+	publicBaseURL string
+	master        string
+	ttl           time.Duration
 }
 
-func NewSendHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens *store.TokenStore, mgr wg.ManagerIface, smtp config.SMTPConfig, threema config.ThreemaConfig, domain, master string) *SendHandler {
-	return &SendHandler{peers: peers, secrets: secrets, tokens: tokens, mgr: mgr, smtp: smtp, threema: threema, domain: domain, master: master}
+func NewSendHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens *store.TokenStore, mgr wg.ManagerIface, smtp config.SMTPConfig, threema config.ThreemaConfig, publicBaseURL, master string, ttl time.Duration) *SendHandler {
+	return &SendHandler{peers: peers, secrets: secrets, tokens: tokens, mgr: mgr, smtp: smtp, threema: threema, publicBaseURL: publicBaseURL, master: master, ttl: ttl}
 }
 
 type sendEmailRequest struct {
@@ -37,41 +40,42 @@ type sendThreemaRequest struct {
 	ThreemaID string `json:"threema_id"`
 }
 
-// SendEmail generates a claim token and sends email with QR code + config attachment.
+// SendEmail issues a claim link and e-mails it. The config and QR code (which
+// contain the private key) are attached only when smtp.attach_config = true.
 func (h *SendHandler) SendEmail(w http.ResponseWriter, r *http.Request) {
 	ifaceName := chi.URLParam(r, "iface")
 	peerID := chi.URLParam(r, "peer")
 
 	if h.smtp.Host == "" {
-		jsonError(w, fmt.Errorf("SMTP není nakonfigurováno v config.toml ([smtp] sekce)"), 503)
+		jsonError(w, fmt.Errorf("SMTP není nakonfigurováno v config.toml ([smtp] sekce)"), http.StatusServiceUnavailable)
 		return
 	}
 
 	var req sendEmailRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.To == "" {
-		jsonError(w, fmt.Errorf("pole 'to' (emailová adresa) je povinné"), 400)
+	if err := decodeJSON(r, &req); err != nil || req.To == "" {
+		jsonError(w, fmt.Errorf("pole 'to' (emailová adresa) je povinné"), http.StatusBadRequest)
 		return
 	}
-
-	conf, qrPNG, peerName, claimURL, err := h.buildMsg(r, ifaceName, peerID)
+	addr, err := mail.ParseAddress(req.To)
 	if err != nil {
-		jsonError(w, err, 422)
+		jsonError(w, fmt.Errorf("neplatná e-mailová adresa: %w", err), http.StatusBadRequest)
 		return
 	}
 
-	en := notify.NewEmailNotifier(h.smtp.Host, h.smtp.Port, h.smtp.User, h.smtp.Password, h.smtp.From, h.smtp.STARTTLS)
-	if err := en.Send(r.Context(), notify.Message{
-		PeerName:  peerName,
-		Config:    conf,
-		QRCodePNG: qrPNG,
-		ClaimURL:  claimURL,
-		Recipient: req.To,
-	}); err != nil {
-		jsonError(w, fmt.Errorf("odeslání emailu selhalo: %w", err), 502)
+	msg, status, err := h.buildMsg(r, ifaceName, peerID, h.smtp.AttachConfig)
+	if err != nil {
+		jsonError(w, err, status)
+		return
+	}
+	msg.Recipient = addr.Address
+
+	en := notify.NewEmailNotifier(h.smtp.Host, h.smtp.Port, h.smtp.User, h.smtp.Password, h.smtp.From)
+	if err := en.Send(r.Context(), msg); err != nil {
+		jsonError(w, fmt.Errorf("odeslání emailu selhalo: %w", err), http.StatusBadGateway)
 		return
 	}
 
-	jsonOK(w, map[string]string{"status": "sent", "to": req.To, "claim_url": claimURL})
+	jsonOK(w, map[string]string{"status": "sent", "to": addr.Address, "claim_url": msg.ClaimURL})
 }
 
 // SendThreema sends a claim URL via Threema Gateway to the given Threema ID.
@@ -80,86 +84,62 @@ func (h *SendHandler) SendThreema(w http.ResponseWriter, r *http.Request) {
 	peerID := chi.URLParam(r, "peer")
 
 	if h.threema.GatewayID == "" || h.threema.APISecret == "" {
-		jsonError(w, fmt.Errorf("Threema není nakonfigurováno v config.toml ([threema] gateway_id a api_secret)"), 503)
+		jsonError(w, fmt.Errorf("threema není nakonfigurováno v config.toml ([threema] gateway_id a api_secret)"), http.StatusServiceUnavailable)
 		return
 	}
 
 	var req sendThreemaRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ThreemaID == "" {
-		jsonError(w, fmt.Errorf("pole 'threema_id' je povinné (8znakový Threema identifikátor)"), 400)
+	if err := decodeJSON(r, &req); err != nil || !threemaIDRe.MatchString(req.ThreemaID) {
+		jsonError(w, fmt.Errorf("pole 'threema_id' je povinné (8znakový Threema identifikátor, velká písmena a číslice)"), http.StatusBadRequest)
 		return
 	}
 
-	_, _, peerName, claimURL, err := h.buildMsg(r, ifaceName, peerID)
+	msg, status, err := h.buildMsg(r, ifaceName, peerID, false)
 	if err != nil {
-		jsonError(w, err, 422)
+		jsonError(w, err, status)
 		return
 	}
+	msg.Recipient = req.ThreemaID
 
 	tn := notify.NewThreemaNotifier(h.threema.GatewayID, h.threema.APISecret)
-	if err := tn.Send(r.Context(), notify.Message{
-		PeerName:  peerName,
-		ClaimURL:  claimURL,
-		Recipient: req.ThreemaID,
-	}); err != nil {
-		jsonError(w, fmt.Errorf("odeslání Threemou selhalo: %w", err), 502)
+	if err := tn.Send(r.Context(), msg); err != nil {
+		jsonError(w, fmt.Errorf("odeslání Threemou selhalo: %w", err), http.StatusBadGateway)
 		return
 	}
 
-	jsonOK(w, map[string]string{"status": "sent", "threema_id": req.ThreemaID, "claim_url": claimURL})
+	jsonOK(w, map[string]string{"status": "sent", "threema_id": req.ThreemaID, "claim_url": msg.ClaimURL})
 }
 
-// buildMsg loads peer config, renders .conf + QR and generates a claim link.
-func (h *SendHandler) buildMsg(r *http.Request, ifaceName, peerID string) (conf string, qrPNG []byte, peerName, claimURL string, err error) {
-	pf, e := h.peers.Load()
-	if e != nil {
-		return "", nil, "", "", fmt.Errorf("načtení peer dat: %w", e)
+// buildMsg checks that a config can be issued for the peer, creates a claim
+// link and optionally renders the config + QR for attachment. Any failure
+// (including token creation) aborts sending — a message without a working
+// link is never sent.
+func (h *SendHandler) buildMsg(r *http.Request, ifaceName, peerID string, attach bool) (notify.Message, int, error) {
+	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
+	if err != nil {
+		return notify.Message{}, status, err
 	}
-	iface, ok := pf.Interfaces[ifaceName]
-	if !ok {
-		return "", nil, "", "", fmt.Errorf("interface %s nenalezen", ifaceName)
+	conf, peer, err := wg.ClientConfig(iface, peerID, h.secrets, h.mgr)
+	if err != nil {
+		return notify.Message{}, configErrorStatus(err), fmt.Errorf("konfiguraci nelze vydat: %w", err)
 	}
-	var peer *model.Peer
-	for i := range iface.Peers {
-		if iface.Peers[i].ID == peerID {
-			peer = &iface.Peers[i]
-			break
+
+	tok, t, err := h.tokens.Issue(peerID, h.master, h.ttl)
+	if err != nil {
+		return notify.Message{}, http.StatusInternalServerError, fmt.Errorf("vytvoření odkazu: %w", err)
+	}
+	msg := notify.Message{
+		PeerName:  peer.Name,
+		ClaimURL:  ClaimURL(r, h.publicBaseURL, tok),
+		ExpiresAt: t.ExpiresAt,
+	}
+	if attach {
+		png, err := notify.RenderQRPNG(conf)
+		if err != nil {
+			return notify.Message{}, http.StatusInternalServerError, fmt.Errorf("generování QR: %w", err)
 		}
+		msg.Config = conf
+		msg.QRCodePNG = png
 	}
-	if peer == nil {
-		return "", nil, "", "", fmt.Errorf("peer nenalezen")
-	}
-
-	sec, e := h.secrets.Get(peerID)
-	if e != nil {
-		return "", nil, "", "", fmt.Errorf("privátní klíč není dostupný — nelze odeslat konfiguraci")
-	}
-
-	serverPubKey, e := h.mgr.DevicePublicKey(ifaceName)
-	if e != nil {
-		if iface.ServerPublicKey != "" {
-			serverPubKey = iface.ServerPublicKey
-		} else {
-			return "", nil, "", "", fmt.Errorf("server public key nedostupný")
-		}
-	}
-
-	conf, e = wg.RenderClientConf(iface, peer, sec, serverPubKey)
-	if e != nil {
-		return "", nil, "", "", fmt.Errorf("generování konfigurace: %w", e)
-	}
-	qrPNG, e = notify.RenderQRPNG(conf)
-	if e != nil {
-		return "", nil, "", "", fmt.Errorf("generování QR: %w", e)
-	}
-
-	th := &TokensHandler{peers: h.peers, secrets: h.secrets, tokens: h.tokens, mgr: h.mgr, masterSecret: h.master, domain: h.domain}
-	if tokenStr, te := th.generateToken(peerID); te == nil {
-		tok := model.Token{ID: tokenStr[:8], PeerID: peerID, Token: tokenStr, ExpiresAt: time.Now().Add(24 * time.Hour)}
-		if h.tokens.Add(tok) == nil {
-			claimURL = buildClaimURL(r, h.domain, tokenStr)
-		}
-	}
-
-	return conf, qrPNG, peer.Name, claimURL, nil
+	return msg, 0, nil
 }

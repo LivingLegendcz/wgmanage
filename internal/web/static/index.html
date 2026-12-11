@@ -195,7 +195,7 @@ const API = '/api/v1';
 let currentIface = '';
 const peersCache = new Map(); // id → peer object
 
-function getKey() { return localStorage.getItem('apiKey') || ''; }
+function getKey() { return sessionStorage.getItem('apiKey') || ''; }
 
 function showLogin(msg) {
   document.getElementById('login-overlay').style.display = 'flex';
@@ -211,7 +211,7 @@ async function doLogin() {
   if (!key) return;
   const r = await fetch(API + '/interfaces', { headers: { 'Authorization': 'Bearer ' + key } });
   if (r.status === 401) { document.getElementById('login-error').textContent = 'Neplatný klíč'; return; }
-  localStorage.setItem('apiKey', key);
+  sessionStorage.setItem('apiKey', key);
   hideLogin();
   loadInterfaces();
 }
@@ -225,7 +225,7 @@ async function apiFetch(path, opts={}) {
     headers: { 'Authorization': 'Bearer ' + getKey(), 'Content-Type': 'application/json' },
     ...opts
   });
-  if (r.status === 401) { localStorage.removeItem('apiKey'); showLogin('Klíč expiroval nebo byl změněn'); throw new Error('unauthorized'); }
+  if (r.status === 401) { sessionStorage.removeItem('apiKey'); showLogin('Klíč expiroval nebo byl změněn'); throw new Error('unauthorized'); }
   return r;
 }
 
@@ -321,7 +321,7 @@ async function loadPeers(iface) {
           ${threemaBtn}
           <button class="btn btn-sm btn-warning" onclick="openEditModal('${p.id}')">✏️</button>
           ${toggleBtn}
-          <button class="btn btn-sm btn-danger" onclick="deletePeer('${p.id}', '${escHtml(p.name)}')">🗑</button>
+          <button class="btn btn-sm btn-danger" onclick="deletePeer('${escHtml(p.id)}')">🗑</button>
         </div>
       </td>
     </tr>`;
@@ -553,7 +553,10 @@ async function togglePeer(id, enable) {
   } catch(e) {}
 }
 
-async function deletePeer(id, name) {
+async function deletePeer(id) {
+  // The name is looked up here instead of being inlined into the onclick
+  // attribute — HTML-escaping does not protect a JavaScript string context.
+  const name = (peersCache.get(id) || {}).name || id;
   if (!confirm(`Opravdu smazat "${name}"?\nTato operace je nevratná — klíče budou zrušeny.`)) return;
   try {
     await apiFetch(`/interfaces/${currentIface}/peers/${id}`, { method: 'DELETE' });
@@ -570,7 +573,7 @@ function formatBytes(b) {
 }
 
 function escHtml(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 // Close modals on overlay click
