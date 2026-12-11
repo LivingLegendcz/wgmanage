@@ -18,8 +18,8 @@ func writeCfg(t *testing.T, body string) string {
 }
 
 var (
-	goodSecret = strings.Repeat("a", 64)
-	goodKey    = strings.Repeat("b", 64)
+	goodSecret = "412e7967dbac39cd0dab75e53c1eaef9e40d79103be0250ff716b535909afe2e"
+	goodKey    = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 )
 
 func TestLoadMissingFileIsError(t *testing.T) {
@@ -37,6 +37,9 @@ func TestLoadRequiresSecrets(t *testing.T) {
 		"bad token ttl":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\ndefault_token_ttl = \"-5h\"\n",
 		"bad monitor interval": "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nmonitor_interval = \"often\"\n",
 		"bad nat iface":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nnat_interface = \"eth0; rm -rf /\"\n",
+		"placeholder api_key":  "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + strings.Repeat("a", 40) + "\"\n",
+		"spaces master_secret": "[server]\nmaster_secret = \"" + strings.Repeat(" ", 40) + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
+		"bad threema key":      "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[threema]\nprivate_key = \"xyz\"\n",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

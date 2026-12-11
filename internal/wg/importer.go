@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,7 +78,8 @@ func ImportFromKernel(
 
 	var results []ImportResult
 	for _, dev := range devices {
-		res, err := importDevice(dev, peers, secrets, wgCfgDir, endpoint, clientConfs)
+		ep := EndpointFor(endpoint, dev.ListenPort, len(devices) == 1)
+		res, err := importDevice(dev, peers, secrets, wgCfgDir, ep, clientConfs)
 		if err != nil {
 			slog.Error("import interface", "iface", dev.Name, "err", err)
 			continue
@@ -96,15 +99,21 @@ func importDevice(
 ) (*ImportResult, error) {
 	ifaceName := dev.Name
 
-	subnet, dns := parseWGConf(filepath.Join(wgCfgDir, ifaceName+".conf"))
+	sc := parseWGConf(filepath.Join(wgCfgDir, ifaceName+".conf"))
+	subnet := sc.Subnet
 	if subnet == "" {
 		subnet = guessSubnetFromPeers(dev)
 	}
 	if subnet == "" {
 		return nil, fmt.Errorf("cannot determine subnet for %s", ifaceName)
 	}
-	if endpoint == "" {
-		endpoint = fmt.Sprintf("<your-server-domain>:%d", dev.ListenPort)
+	if err := validate.Subnet(subnet); err != nil {
+		return nil, fmt.Errorf("interface %s: %w — wgmanage manages subnets from /%d (IPv4) or /%d (IPv6) up", ifaceName, err, validate.MinIPv4PrefixLen, validate.MinIPv6PrefixLen)
+	}
+	dns := sc.DNS
+	if err := validate.DNS(dns); err != nil {
+		slog.Warn("import: DNS from server config is not usable in client configs, ignoring", "iface", ifaceName, "dns", dns, "err", err)
+		dns = ""
 	}
 
 	// Store server private key
@@ -128,6 +137,7 @@ func importDevice(
 			ListenPort:      dev.ListenPort,
 			Endpoint:        endpoint,
 			DNS:             dns,
+			Address:         sc.Address,
 			ServerPublicKey: dev.PublicKey.String(),
 		}
 		if err := peers.AddInterface(ifaceName, iface); err != nil {
@@ -173,6 +183,15 @@ func importDevice(
 			Enabled:    true,
 			CreatedAt:  time.Now().UTC(),
 		}
+		// Site-to-site peers: keep the Endpoint/PersistentKeepalive declared
+		// in the server config (the kernel endpoint of road warriors roams
+		// and is deliberately not stored).
+		if sp, ok := sc.Peers[pubKey]; ok {
+			if sp.Endpoint != "" && validate.Endpoint(sp.Endpoint) == nil {
+				peer.Endpoint = sp.Endpoint
+			}
+			peer.PersistentKeepalive = sp.Keepalive
+		}
 
 		sec := &model.Secret{}
 		if !isZeroKey(kp.PresharedKey) {
@@ -186,10 +205,10 @@ func importDevice(
 			}
 			// The file name becomes the peer name and ends up in the server
 			// config as a comment — sanitize it (no newlines etc.).
-			peer.Name = validate.SanitizePeerName(cc.Name, "imported-"+peer.PrimaryIP())
+			peer.Name = validate.SanitizePeerName(cc.Name, "imported-"+primaryIP(peer, subnet))
 			peer.Notes = fmt.Sprintf("Importováno z %s.conf — plně spravováno.", peer.Name)
 		} else {
-			peer.Name = "imported-" + peer.PrimaryIP()
+			peer.Name = validate.SanitizePeerName("imported-"+primaryIP(peer, subnet), "imported")
 			peer.Notes = ImportedWithoutKeyNote
 		}
 
@@ -334,15 +353,40 @@ func computePublicKey(privKeyStr string) (string, error) {
 	return key.PublicKey().String(), nil
 }
 
-// parseWGConf extracts Address (as network subnet) and DNS from a wg-quick config file.
-func parseWGConf(path string) (subnet, dns string) {
+// serverConf holds what the importer needs from a wg-quick server config.
+type serverConf struct {
+	Subnet  string // network of the first Address
+	Address string // server's own address with prefix, e.g. 10.10.0.254/24
+	DNS     string
+	Peers   map[string]serverConfPeer // by public key
+}
+
+type serverConfPeer struct {
+	Endpoint  string
+	Keepalive int
+}
+
+// parseWGConf extracts Address, DNS and per-peer Endpoint/PersistentKeepalive
+// from a wg-quick config file.
+func parseWGConf(path string) serverConf {
+	sc := serverConf{Peers: map[string]serverConfPeer{}}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", ""
+		return sc
 	}
 	defer f.Close()
 
-	inInterface := false
+	section := ""
+	var cur struct {
+		pub string
+		p   serverConfPeer
+	}
+	flush := func() {
+		if section == "[peer]" && cur.pub != "" {
+			sc.Peers[cur.pub] = cur.p
+		}
+		cur.pub, cur.p = "", serverConfPeer{}
+	}
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -350,27 +394,70 @@ func parseWGConf(path string) (subnet, dns string) {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
-			inInterface = strings.EqualFold(line, "[interface]")
-			continue
-		}
-		if !inInterface {
+			flush()
+			section = strings.ToLower(line)
 			continue
 		}
 		key, val, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "address":
-			addr := strings.TrimSpace(strings.SplitN(val, ",", 2)[0])
-			if p, err := netip.ParsePrefix(addr); err == nil {
-				subnet = p.Masked().String()
+		key, val = strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(val)
+		switch section {
+		case "[interface]":
+			switch key {
+			case "address":
+				addr := strings.TrimSpace(strings.SplitN(val, ",", 2)[0])
+				if p, err := netip.ParsePrefix(addr); err == nil {
+					sc.Subnet = p.Masked().String()
+					sc.Address = p.String()
+				}
+			case "dns":
+				sc.DNS = val
 			}
-		case "dns":
-			dns = strings.TrimSpace(val)
+		case "[peer]":
+			switch key {
+			case "publickey":
+				cur.pub = val
+			case "endpoint":
+				cur.p.Endpoint = val
+			case "persistentkeepalive":
+				if n, err := strconv.Atoi(val); err == nil && n > 0 && n <= 65535 {
+					cur.p.Keepalive = n
+				}
+			}
 		}
 	}
-	return subnet, dns
+	flush()
+	return sc
+}
+
+// primaryIP returns the peer's tunnel IP inside subnet (without prefix).
+func primaryIP(p model.Peer, subnet string) string {
+	a := p.PrimaryAddrIn(subnet)
+	if i := strings.IndexByte(a, '/'); i >= 0 {
+		return a[:i]
+	}
+	return a
+}
+
+// EndpointFor builds the WireGuard endpoint for an interface listening on
+// listenPort from a host or host:port hint. The port of the interface is
+// used unless the hint has an explicit port and there is a single interface
+// (one hint must not give wg0 and wg1 the same port). IPv6 hosts get
+// brackets. Empty hint → placeholder that `serve` replaces later.
+func EndpointFor(hint string, listenPort int, single bool) string {
+	port := strconv.Itoa(listenPort)
+	if hint == "" {
+		return "<your-server-domain>:" + port
+	}
+	host, p, err := net.SplitHostPort(hint)
+	if err != nil {
+		host = strings.Trim(hint, "[]")
+	} else if single && p != "" {
+		port = p
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // guessSubnetFromPeers derives a /24 subnet from the first single-host peer route.

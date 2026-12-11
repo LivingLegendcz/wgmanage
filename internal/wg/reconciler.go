@@ -4,32 +4,50 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 )
 
 // Reconciler syncs the declared state in peers.yaml with the running WireGuard
-// kernel state and the server config file in wgCfgDir.
+// kernel state and the peer-only file <data_dir>/<iface>.peers (loaded by
+// wg-quick via `wg addconf`).
 type Reconciler struct {
 	mu       sync.Mutex
 	mgr      ManagerIface
 	peers    *store.PeerStore
 	secrets  *store.SecretStore
 	wgCfgDir string
-	// NATInterface is used for MASQUERADE rules in a newly generated server
-	// config (see SyncServerConf). Empty = no NAT rules.
-	NATInterface string
+	dataDir  string
+	// managed holds, per interface, the public keys wgmanage has declared.
+	// Only those are removed from the kernel when they disappear from
+	// peers.yaml; peers configured by hand (site-to-site peers in the
+	// root-owned wg0.conf) are left alone.
+	managed map[string]map[string]bool
+	now     func() time.Time
 }
 
+// NewReconciler creates a reconciler. The peers file is written next to
+// peers.yaml (the data directory); wgCfgDir is only read (e.g. to refuse
+// creating an interface whose wg-quick config already exists).
 func NewReconciler(mgr ManagerIface, peers *store.PeerStore, secrets *store.SecretStore, wgCfgDir string) *Reconciler {
-	return &Reconciler{mgr: mgr, peers: peers, secrets: secrets, wgCfgDir: wgCfgDir}
+	return &Reconciler{
+		mgr: mgr, peers: peers, secrets: secrets, wgCfgDir: wgCfgDir,
+		dataDir: filepath.Dir(peers.Path()),
+		managed: map[string]map[string]bool{},
+		now:     time.Now,
+	}
 }
 
 // Reconcile reads peers.yaml and ensures the kernel WireGuard state and the
-// server config files match. All interfaces are processed; the returned error
-// joins every failure.
+// peers files match. All interfaces are processed; the returned error joins
+// every failure.
 func (r *Reconciler) Reconcile() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -44,8 +62,8 @@ func (r *Reconciler) Reconcile() error {
 		if err := r.reconcileInterface(ifaceName, iface); err != nil && !errors.Is(err, ErrUnavailable) {
 			errs = append(errs, fmt.Errorf("reconcile %s: %w", ifaceName, err))
 		}
-		if err := SyncServerConf(r.wgCfgDir, ifaceName, iface, r.secrets, r.NATInterface); err != nil {
-			errs = append(errs, fmt.Errorf("sync server conf %s: %w", ifaceName, err))
+		if err := SyncPeersFile(r.dataDir, ifaceName, iface, r.secrets); err != nil {
+			errs = append(errs, fmt.Errorf("sync peers file %s: %w", ifaceName, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -54,10 +72,13 @@ func (r *Reconciler) Reconcile() error {
 // ConfigDir returns the WireGuard config directory (e.g. /etc/wireguard).
 func (r *Reconciler) ConfigDir() string { return r.wgCfgDir }
 
+// DataDir returns the directory the peers files are written to.
+func (r *Reconciler) DataDir() string { return r.dataDir }
+
 // Stats returns live peer statistics for an interface.
 func (r *Reconciler) Stats(ifaceName string) ([]PeerStats, error) { return r.mgr.Stats(ifaceName) }
 
-// SyncConf rewrites the server config file of one interface from peers.yaml.
+// SyncConf rewrites the peers file of one interface from peers.yaml.
 func (r *Reconciler) SyncConf(ifaceName string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -69,58 +90,116 @@ func (r *Reconciler) SyncConf(ifaceName string) error {
 	if !ok {
 		return fmt.Errorf("interface %s not found", ifaceName)
 	}
-	return SyncServerConf(r.wgCfgDir, ifaceName, iface, r.secrets, r.NATInterface)
+	r.rememberManaged(ifaceName, iface)
+	return SyncPeersFile(r.dataDir, ifaceName, iface, r.secrets)
+}
+
+// rememberManaged records the declared keys of iface. On first use the keys
+// from the existing peers file are included too: a peer deleted from
+// peers.yaml while the service was down is still known as managed.
+func (r *Reconciler) rememberManaged(ifaceName string, iface *model.Interface) map[string]bool {
+	m, ok := r.managed[ifaceName]
+	if !ok {
+		m = ReadPeersFileKeys(PeersFilePath(r.dataDir, ifaceName))
+		r.managed[ifaceName] = m
+	}
+	for _, p := range iface.Peers {
+		m[p.PublicKey] = true
+	}
+	return m
+}
+
+func normalizePrefixes(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(s)); err == nil {
+			out = append(out, p.Masked().String())
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// drift reports why the kernel peer differs from the declared config ("" = in sync).
+func drift(k PeerStats, pc PeerConfig) string {
+	if !slices.Equal(normalizePrefixes(k.AllowedIPs), normalizePrefixes(strings.Split(pc.AllowedIP, ","))) {
+		return "allowed_ips"
+	}
+	if k.PresharedKey != pc.PresharedKey {
+		return "preshared_key"
+	}
+	if k.Keepalive != time.Duration(pc.Keepalive)*time.Second {
+		return "keepalive"
+	}
+	// Road-warrior endpoints roam; only declared endpoints are enforced.
+	if pc.Endpoint != "" && k.Endpoint != pc.Endpoint {
+		return "endpoint"
+	}
+	return ""
 }
 
 func (r *Reconciler) reconcileInterface(ifaceName string, iface *model.Interface) error {
+	managed := r.rememberManaged(ifaceName, iface)
 	stats, err := r.mgr.Stats(ifaceName)
 	if err != nil {
 		return fmt.Errorf("get kernel state: %w", err)
 	}
 
-	kernelPeers := make(map[string]bool, len(stats))
+	kernel := make(map[string]PeerStats, len(stats))
 	for _, s := range stats {
-		kernelPeers[s.PublicKey] = true
+		kernel[s.PublicKey] = s
 	}
 
+	now := r.now()
+	active := make(map[string]bool, len(iface.Peers))
 	var errs []error
-	for _, peer := range iface.Peers {
-		if !peer.Enabled {
-			if kernelPeers[peer.PublicKey] {
-				slog.Info("reconcile: removing disabled peer", "peer", peer.Name, "iface", ifaceName)
-				if err := r.mgr.RemovePeer(ifaceName, peer.PublicKey); err != nil {
-					errs = append(errs, fmt.Errorf("remove peer %s: %w", peer.Name, err))
-				}
-			}
+	for i := range iface.Peers {
+		peer := &iface.Peers[i]
+		if !peer.Active(now) {
 			continue
 		}
-		if !kernelPeers[peer.PublicKey] {
+		active[peer.PublicKey] = true
+		sec, err := peerSecret(r.secrets, peer.ID)
+		if err != nil {
+			// Never push the peer without its PSK because secrets are unreadable.
+			errs = append(errs, fmt.Errorf("peer %s: %w", peer.Name, err))
+			continue
+		}
+		pc := PeerConfigFor(peer, sec)
+		k, inKernel := kernel[peer.PublicKey]
+		switch {
+		case !inKernel:
 			slog.Info("reconcile: adding missing peer", "peer", peer.Name, "iface", ifaceName)
-			pc := PeerConfig{PublicKey: peer.PublicKey, AllowedIP: peer.AllowedIPs}
-			// Peers imported without a private key may still have a PSK stored;
-			// a missing secret must not keep the peer out of the kernel.
-			if sec, err := r.secrets.Get(peer.ID); err == nil {
-				pc.PresharedKey = sec.PresharedKey
-			}
-			if err := r.mgr.AddPeer(ifaceName, pc); err != nil {
-				errs = append(errs, fmt.Errorf("add peer %s: %w", peer.Name, err))
-			}
+		case drift(k, pc) != "":
+			slog.Info("reconcile: updating peer", "peer", peer.Name, "iface", ifaceName, "field", drift(k, pc))
+		default:
+			continue
+		}
+		if err := r.mgr.AddPeer(ifaceName, pc); err != nil {
+			errs = append(errs, fmt.Errorf("configure peer %s: %w", peer.Name, err))
 		}
 	}
 
-	// Remove peers from kernel that are no longer declared
-	declaredKeys := make(map[string]bool, len(iface.Peers))
-	for _, p := range iface.Peers {
-		if p.Enabled {
-			declaredKeys[p.PublicKey] = true
+	// Remove disabled, expired and deleted peers — but only peers wgmanage
+	// manages; hand-configured peers from the root-owned wg0.conf stay.
+	for _, s := range stats {
+		if active[s.PublicKey] || !managed[s.PublicKey] {
+			continue
+		}
+		slog.Info("reconcile: removing inactive or undeclared peer", "pubkey", shortKey(s.PublicKey), "iface", ifaceName)
+		if err := r.mgr.RemovePeer(ifaceName, s.PublicKey); err != nil {
+			errs = append(errs, fmt.Errorf("remove peer %s: %w", shortKey(s.PublicKey), err))
 		}
 	}
-	for _, s := range stats {
-		if !declaredKeys[s.PublicKey] {
-			slog.Info("reconcile: removing undeclared peer", "pubkey", shortKey(s.PublicKey), "iface", ifaceName)
-			if err := r.mgr.RemovePeer(ifaceName, s.PublicKey); err != nil {
-				errs = append(errs, fmt.Errorf("remove undeclared peer: %w", err))
-			}
+
+	// Forget keys that are neither declared nor in the kernel any more.
+	declared := make(map[string]bool, len(iface.Peers))
+	for _, p := range iface.Peers {
+		declared[p.PublicKey] = true
+	}
+	for k := range managed {
+		if _, inKernel := kernel[k]; !declared[k] && !inKernel {
+			delete(managed, k)
 		}
 	}
 	return errors.Join(errs...)

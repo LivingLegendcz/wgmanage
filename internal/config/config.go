@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/LivingLegendcz/wgmanage/internal/validate"
@@ -94,7 +96,11 @@ type SMTPConfig struct {
 	User     string `toml:"user"`
 	Password string `toml:"password"`
 	From     string `toml:"from"`
-	STARTTLS bool   `toml:"starttls"`
+	// STARTTLS = false allows an unencrypted connection to a remote relay
+	// (e.g. internal relay on port 25). Omitted/true: TLS is mandatory
+	// (implicit TLS on port 465, STARTTLS otherwise); a relay on localhost
+	// may always be used without TLS.
+	STARTTLS *bool `toml:"starttls"`
 	// AttachConfig attaches the .conf file and QR code (containing the
 	// client's private key) to the e-mail. Off by default: only the one-time
 	// claim link is sent, so the private key does not stay in mailboxes.
@@ -104,6 +110,10 @@ type SMTPConfig struct {
 type ThreemaConfig struct {
 	GatewayID string `toml:"gateway_id"` // starts with *, e.g. "*MYGATE1"
 	APISecret string `toml:"api_secret"`
+	// PrivateKey (64 hex characters) of an end-to-end gateway ID. When set,
+	// messages are sent with send_e2e and the gateway operator cannot read
+	// the claim link. Empty = send_simple (operator can read the link).
+	PrivateKey string `toml:"private_key"`
 }
 
 type LogConfig struct {
@@ -130,11 +140,17 @@ func Load(path string) (*Config, error) {
 
 // Validate checks required fields and value formats.
 func (c *Config) Validate() error {
-	if len(c.Server.MasterSecret) < MinSecretLen {
-		return fmt.Errorf("server.master_secret is required and must be at least %d characters (generate with: wgmanage apikey generate-secret)", MinSecretLen)
+	if err := checkSecret("server.master_secret", c.Server.MasterSecret, "wgmanage apikey generate-secret"); err != nil {
+		return err
 	}
-	if len(c.Auth.APIKey) < MinSecretLen {
-		return fmt.Errorf("auth.api_key is required and must be at least %d characters (generate with: wgmanage apikey generate)", MinSecretLen)
+	if err := checkSecret("auth.api_key", c.Auth.APIKey, "wgmanage apikey generate"); err != nil {
+		return err
+	}
+	if c.Threema.PrivateKey != "" {
+		k := strings.TrimPrefix(strings.TrimSpace(c.Threema.PrivateKey), "private:")
+		if b, err := hex.DecodeString(k); err != nil || len(b) != 32 {
+			return fmt.Errorf("threema.private_key must be 64 hex characters")
+		}
 	}
 	if d, err := time.ParseDuration(c.WG.DefaultTokenTTL); err != nil || d < time.Hour || d > 30*24*time.Hour {
 		return fmt.Errorf("wireguard.default_token_ttl must be a duration between 1h and 720h, got %q", c.WG.DefaultTokenTTL)
@@ -146,6 +162,27 @@ func (c *Config) Validate() error {
 		if err := validate.InterfaceName(c.WG.NATInterface); err != nil {
 			return fmt.Errorf("wireguard.nat_interface: %w", err)
 		}
+	}
+	return nil
+}
+
+// MinSecretDistinct is the minimum number of distinct characters in a secret:
+// rejects placeholders like 32× "a" or a run of spaces.
+const MinSecretDistinct = 10
+
+func checkSecret(name, v, gen string) error {
+	if len(v) < MinSecretLen {
+		return fmt.Errorf("%s is required and must be at least %d characters (generate with: %s)", name, MinSecretLen, gen)
+	}
+	distinct := map[rune]bool{}
+	for _, r := range v {
+		if unicode.IsSpace(r) {
+			return fmt.Errorf("%s must not contain whitespace (generate with: %s)", name, gen)
+		}
+		distinct[r] = true
+	}
+	if len(distinct) < MinSecretDistinct {
+		return fmt.Errorf("%s looks like a placeholder (fewer than %d distinct characters); generate a random one with: %s", name, MinSecretDistinct, gen)
 	}
 	return nil
 }

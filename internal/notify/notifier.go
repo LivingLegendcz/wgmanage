@@ -13,6 +13,7 @@ type Message struct {
 	ClaimURL  string    // one-time claim URL
 	ExpiresAt time.Time // claim URL expiry
 	Recipient string    // email address, Threema ID, etc.
+	FileName  string    // attachment name, e.g. wg0-alice.conf
 }
 
 // Notifier is the interface all delivery backends implement.

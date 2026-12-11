@@ -70,6 +70,7 @@ func (h *SendHandler) SendEmail(w http.ResponseWriter, r *http.Request) {
 	msg.Recipient = addr.Address
 
 	en := notify.NewEmailNotifier(h.smtp.Host, h.smtp.Port, h.smtp.User, h.smtp.Password, h.smtp.From)
+	en.STARTTLS = h.smtp.STARTTLS
 	if err := en.Send(r.Context(), msg); err != nil {
 		jsonError(w, fmt.Errorf("odeslání emailu selhalo: %w", err), http.StatusBadGateway)
 		return
@@ -102,12 +103,20 @@ func (h *SendHandler) SendThreema(w http.ResponseWriter, r *http.Request) {
 	msg.Recipient = req.ThreemaID
 
 	tn := notify.NewThreemaNotifier(h.threema.GatewayID, h.threema.APISecret)
+	if h.threema.PrivateKey != "" {
+		key, err := notify.ParseThreemaPrivateKey(h.threema.PrivateKey)
+		if err != nil {
+			jsonError(w, err, http.StatusInternalServerError)
+			return
+		}
+		tn.WithE2E(key)
+	}
 	if err := tn.Send(r.Context(), msg); err != nil {
 		jsonError(w, fmt.Errorf("odeslání Threemou selhalo: %w", err), http.StatusBadGateway)
 		return
 	}
 
-	jsonOK(w, map[string]string{"status": "sent", "threema_id": req.ThreemaID, "claim_url": msg.ClaimURL})
+	jsonOK(w, map[string]any{"status": "sent", "threema_id": req.ThreemaID, "claim_url": msg.ClaimURL, "end_to_end": tn.E2E()})
 }
 
 // buildMsg checks that a config can be issued for the peer, creates a claim
@@ -118,6 +127,9 @@ func (h *SendHandler) buildMsg(r *http.Request, ifaceName, peerID string, attach
 	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
 	if err != nil {
 		return notify.Message{}, status, err
+	}
+	if !wg.FindPeer(iface, peerID).Active(time.Now()) {
+		return notify.Message{}, http.StatusConflict, errPeerInactive
 	}
 	conf, peer, err := wg.ClientConfig(iface, peerID, h.secrets, h.mgr)
 	if err != nil {
@@ -132,6 +144,7 @@ func (h *SendHandler) buildMsg(r *http.Request, ifaceName, peerID string, attach
 		PeerName:  peer.Name,
 		ClaimURL:  ClaimURL(r, h.publicBaseURL, tok),
 		ExpiresAt: t.ExpiresAt,
+		FileName:  wg.ConfFileName(ifaceName, peer.Name),
 	}
 	if attach {
 		png, err := notify.RenderQRPNG(conf)

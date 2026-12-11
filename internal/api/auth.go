@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,8 @@ func BearerAuth(apiKey string) func(http.Handler) http.Handler {
 			token, ok := strings.CutPrefix(hdr, "Bearer ")
 			if !ok || len(apiKeyBytes) == 0 || token == "" ||
 				subtle.ConstantTimeCompare([]byte(token), apiKeyBytes) != 1 {
+				// Structured line for fail2ban & co.
+				slog.Warn("auth failed", "ip", clientIP(r), "path", logPath(r.URL.Path), "has_token", token != "")
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -70,54 +73,100 @@ func IPAllowlist(cidrs []string) func(http.Handler) http.Handler {
 					return
 				}
 			}
+			slog.Warn("admin access denied by allowed_admin_cidrs", "ip", clientIP(r), "path", logPath(r.URL.Path))
 			http.Error(w, "forbidden", http.StatusForbidden)
 		})
 	}
 }
 
-// RateLimit is a per-IP fixed-window rate limiter (1 minute windows).
-// A background goroutine purges stale entries to prevent unbounded memory growth.
-func RateLimit(maxPerMin int) func(http.Handler) http.Handler {
-	type entry struct {
-		count  int
-		window time.Time
+// rateKey groups clients for rate limiting: the full IPv4 address, but the
+// /64 prefix for IPv6 (a single host usually controls a whole /64).
+func rateKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
 	}
-	var mu sync.Mutex
-	limits := make(map[string]*entry)
+	a = a.Unmap()
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
 
-	go func() {
-		t := time.NewTicker(5 * time.Minute)
-		defer t.Stop()
-		for range t.C {
-			cutoff := time.Now().Truncate(time.Minute).Add(-2 * time.Minute)
-			mu.Lock()
-			for ip, e := range limits {
-				if e.window.Before(cutoff) {
-					delete(limits, ip)
-				}
+// slidingWindow is a sliding-window-counter limiter: the previous minute's
+// count is weighted by how much of it still overlaps the window, so a burst
+// at a window boundary cannot reach 2× the limit.
+type slidingWindow struct {
+	mu      sync.Mutex
+	max     int
+	window  time.Duration
+	entries map[string]*swEntry
+	calls   int
+}
+
+type swEntry struct {
+	start     time.Time
+	prev, cur int
+}
+
+func newSlidingWindow(max int, window time.Duration) *slidingWindow {
+	return &slidingWindow{max: max, window: window, entries: map[string]*swEntry{}}
+}
+
+// allow records a request for key and reports whether it is within the limit.
+func (l *slidingWindow) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls++
+	if l.calls%1024 == 0 {
+		for k, e := range l.entries { // drop idle entries (no goroutine needed)
+			if now.Sub(e.start) > 2*l.window {
+				delete(l.entries, k)
 			}
-			mu.Unlock()
 		}
-	}()
+	}
+	start := now.Truncate(l.window)
+	e, ok := l.entries[key]
+	switch {
+	case !ok:
+		e = &swEntry{start: start}
+		l.entries[key] = e
+	case start.Sub(e.start) == l.window:
+		e.prev, e.cur, e.start = e.cur, 0, start
+	case start.After(e.start):
+		e.prev, e.cur, e.start = 0, 0, start
+	}
+	weight := 1 - float64(now.Sub(start))/float64(l.window)
+	if float64(e.prev)*weight+float64(e.cur) >= float64(l.max) {
+		return false
+	}
+	e.cur++
+	return true
+}
 
+// RateLimit limits requests per client (IPv4 address or IPv6 /64) to
+// maxPerMin using a sliding window.
+func RateLimit(maxPerMin int) func(http.Handler) http.Handler {
+	l := newSlidingWindow(maxPerMin, time.Minute)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host := clientIP(r)
-			now := time.Now().Truncate(time.Minute)
-
-			mu.Lock()
-			e, ok := limits[host]
-			if !ok || e.window != now {
-				limits[host] = &entry{count: 1, window: now}
-				mu.Unlock()
-				next.ServeHTTP(w, r)
+			if !l.allow(rateKey(clientIP(r)), time.Now()) {
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return
 			}
-			e.count++
-			over := e.count > maxPerMin
-			mu.Unlock()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
 
-			if over {
+// GlobalRateLimit limits the total number of requests per minute (all
+// clients together), e.g. for the unauthenticated claim pages.
+func GlobalRateLimit(maxPerMin int) func(http.Handler) http.Handler {
+	l := newSlidingWindow(maxPerMin, time.Minute)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !l.allow("*", time.Now()) {
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return
 			}
