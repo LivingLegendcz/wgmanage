@@ -112,7 +112,7 @@
       kp = await generateKeyPair();
     } catch (e) {
       showError('Prohlížeč nedokázal vygenerovat klíče: ' + e.message);
-      btn.disabled = false; btn.textContent = 'Vygenerovat klíče a zobrazit konfiguraci';
+      btn.disabled = false; btn.textContent = 'Vytvořit konfiguraci';
       return;
     }
     btn.textContent = 'Odesílám veřejný klíč…';
@@ -128,7 +128,7 @@
       data = await r.json().catch(() => ({}));
     } catch (e) {
       showError('Síťová chyba, zkuste to znovu.');
-      btn.disabled = false; btn.textContent = 'Vygenerovat klíče a zobrazit konfiguraci';
+      btn.disabled = false; btn.textContent = 'Vytvořit konfiguraci';
       return;
     }
     if (!r.ok) {
@@ -148,7 +148,7 @@
     const qr = qrcode(0, 'M');
     qr.addData(conf);
     qr.make();
-    $('qr-img').src = qr.createDataURL(5, 4);
+    $('qr-img').src = qr.createDataURL(5, 2);
 
     const blob = new Blob([conf], { type: 'text/plain;charset=utf-8' });
     const dl = $('download-link');
@@ -159,6 +159,11 @@
     $('claim-start').classList.add('hidden');
     $('claim-result').classList.remove('hidden');
   }
+
+  // Highlight the import instructions that fit this device.
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  document.documentElement.dataset.platform = mobile ? 'mobile' : 'desktop';
 
   document.addEventListener('DOMContentLoaded', () => {
     const btn = $('client-claim-btn');

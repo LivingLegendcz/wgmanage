@@ -100,6 +100,9 @@ func (h *PeersHandler) List(w http.ResponseWriter, r *http.Request) {
 		RxBytes       int64      `json:"rx_bytes"`
 		TxBytes       int64      `json:"tx_bytes"`
 		HasPrivateKey bool       `json:"has_private_key"` // false = imported without key, can't issue config
+		// RemoteEndpoint is the address the client last connected from, as
+		// seen by the kernel (ip:port). Empty until the first handshake.
+		RemoteEndpoint string `json:"remote_endpoint,omitempty"`
 	}
 	out := make([]peerResp, len(iface.Peers))
 	for i, p := range iface.Peers {
@@ -109,6 +112,7 @@ func (h *PeersHandler) List(w http.ResponseWriter, r *http.Request) {
 			pr.RxBytes = s.RxBytes
 			pr.TxBytes = s.TxBytes
 			pr.Online = time.Since(s.LastHandshake) < OnlineThreshold
+			pr.RemoteEndpoint = s.Endpoint
 		}
 		sec, err := h.secrets.Get(p.ID)
 		switch {

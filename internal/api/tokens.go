@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -113,32 +114,55 @@ func (h *TokensHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 func (h *TokensHandler) validToken(w http.ResponseWriter, r *http.Request, tok string) (model.Token, bool) {
 	t, ok, err := h.tokens.Get(tok)
 	if err != nil {
-		http.Error(w, "server error", http.StatusInternalServerError)
+		claimFail(w, r, "server error", http.StatusInternalServerError)
 		return t, false
 	}
 	if !ok || t.Used || time.Now().After(t.ExpiresAt) {
-		http.Error(w, "link expired or already used", http.StatusGone)
+		claimFail(w, r, "link expired or already used", http.StatusGone)
 		return t, false
 	}
 	if !token.Verify(tok, t.PeerID, h.masterSecret) {
 		slog.Warn("claim: HMAC verification failed (possible tokens.yaml tampering)", "token_id", t.ID, "ip", clientIP(r))
-		http.Error(w, "invalid token", http.StatusForbidden)
+		claimFail(w, r, "invalid token", http.StatusForbidden)
 		return t, false
 	}
 	// A disabled or expired peer gets no configuration, even with a link
 	// issued before it was disabled.
 	pf, err := h.peers.Load()
 	if err != nil {
-		http.Error(w, "server error", http.StatusInternalServerError)
+		claimFail(w, r, "server error", http.StatusInternalServerError)
 		return t, false
 	}
 	if iface := findPeerIface(pf, t.PeerID); iface != nil {
 		if p := wg.FindPeer(iface, t.PeerID); !p.Active(time.Now()) {
-			http.Error(w, "link expired or already used", http.StatusGone)
+			claimFail(w, r, "link expired or already used", http.StatusGone)
 			return t, false
 		}
 	}
 	return t, true
+}
+
+// claimFail answers a failed claim request. A person opening the link in a
+// browser (GET of the page itself) gets a readable HTML page; scripts
+// (POST, /download) keep the plain-text error. The status code is the same.
+func claimFail(w http.ResponseWriter, r *http.Request, msg string, status int) {
+	if r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, "/download") {
+		http.Error(w, msg, status)
+		return
+	}
+	title, text := "Něco se pokazilo", "Na serveru došlo k chybě. Zkuste to prosím za chvíli znovu."
+	switch status {
+	case http.StatusGone:
+		title, text = "Odkaz už neplatí", "Tento odkaz už byl použit, vypršela mu platnost, nebo správce přístup vypnul. Každý odkaz funguje jen jednou."
+	case http.StatusForbidden, http.StatusNotFound:
+		title, text = "Neplatný odkaz", "Tento odkaz není platný. Zkontrolujte, že jste ho zkopírovali celý."
+	}
+	setNoStore(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if err := claimErrorTmpl.Execute(w, map[string]string{"Title": title, "Text": text}); err != nil {
+		slog.Error("claim error page render", "err", err)
+	}
 }
 
 // renderForToken renders the client config for the token's peer.
@@ -193,12 +217,12 @@ func (h *TokensHandler) ClaimPage(w http.ResponseWriter, r *http.Request) {
 	}
 	pf, err := h.peers.Load()
 	if err != nil {
-		http.Error(w, "server error", http.StatusInternalServerError)
+		claimFail(w, r, "server error", http.StatusInternalServerError)
 		return
 	}
 	iface := findPeerIface(pf, t.PeerID)
 	if iface == nil {
-		http.Error(w, "peer not found", http.StatusNotFound)
+		claimFail(w, r, "peer not found", http.StatusNotFound)
 		return
 	}
 	peer := wg.FindPeer(iface, t.PeerID)
@@ -338,54 +362,74 @@ func decodeJSON(r *http.Request, v any) error {
 const claimHead = `<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="/assets/claim.css">`
+
+const claimBrand = `<div class="brand"><span class="mark" aria-hidden="true"></span>VPN přístup</div>`
+
+// claimHowTo explains both import paths; claim.js marks the one that fits
+// the visitor's device (data-platform) as primary.
+const claimHowTo = `<ul class="howto">
+  <li data-for="mobile"><b>Telefon nebo tablet:</b> v aplikaci WireGuard klepněte na <b>+</b> a zvolte <b>Naskenovat QR kód</b>.</li>
+  <li data-for="desktop"><b>Počítač:</b> stáhněte soubor a v aplikaci WireGuard zvolte <b>Importovat tunel ze souboru</b>.</li>
+</ul>`
 
 var claimPageTmpl = template.Must(template.New("claim").Parse(`<!DOCTYPE html>
 <html lang="cs">
 <head>
 ` + claimHead + `
-<title>WireGuard – {{ .PeerName }}</title>
+<title>VPN přístup – {{ .PeerName }}</title>
 <script src="/assets/qrcode.js" defer></script>
 <script src="/assets/claim.js" defer></script>
 </head>
 <body>
-<div class="card">
-<h1>VPN přístup</h1>
-<p>Konfigurace pro: <strong>{{ .PeerName }}</strong></p>
+<main class="page">
+` + claimBrand + `
+<h1>{{ .PeerName }}</h1>
+<p class="sub">Jednorázový odkaz · platí do {{ .ExpiresAt }}</p>
 
 <div id="claim-start">
-<p>Odkaz je jednorázový. Po kliknutí se zobrazí QR kód a soubor ke stažení
-<strong>jen jednou</strong> – mějte připravenou aplikaci WireGuard.</p>
+<ol class="steps">
+  <li><b>Nainstalujte aplikaci WireGuard.</b> Oficiální klient je zdarma pro
+    <a href="https://www.wireguard.com/install/" target="_blank" rel="noopener noreferrer">Windows, macOS, Linux, Android i iOS</a>.</li>
+  <li><b>Vytvořte konfiguraci.</b> Odkaz funguje <strong>jen jednou</strong>: QR kód a soubor se zobrazí jen teď, mějte aplikaci připravenou.</li>
+</ol>
 
 <div id="claim-js" class="hidden">
-  <button class="btn" type="button" id="client-claim-btn" data-endpoint="/claim/{{ .Token }}/pubkey">Vygenerovat klíče a zobrazit konfiguraci</button>
-  <p class="note">🔐 Klíče se vytvoří přímo ve vašem prohlížeči. Soukromý klíč nikdy neopustí toto zařízení – server ho nezná.</p>
+  <button class="btn" type="button" id="client-claim-btn" data-endpoint="/claim/{{ .Token }}/pubkey">Vytvořit konfiguraci</button>
+  <p class="note">Klíče vzniknou přímo v tomto prohlížeči. Soukromý klíč neopustí vaše zařízení a server ho nezná.</p>
 </div>
-<div id="claim-error" class="error hidden"></div>
+<div id="claim-error" class="error hidden" role="alert"></div>
 
 {{ if .HasServerKey }}
 <details id="legacy-claim" class="secondary">
-<summary>Nefunguje to? Stáhnout konfiguraci vytvořenou serverem</summary>
+<summary>Nefunguje to? Použít konfiguraci vytvořenou serverem</summary>
 <form method="post" action="/claim/{{ .Token }}">
+  <p>Záložní cesta pro starší prohlížeče. Klíče v tomto případě vytvořil server.</p>
   <button class="btn btn-secondary" type="submit">Zobrazit konfiguraci ze serveru</button>
 </form>
 </details>
 {{ else }}
 <noscript><p class="error">Pro vytvoření konfigurace je potřeba zapnout JavaScript.</p></noscript>
 {{ end }}
-<p class="muted">Platnost do: {{ .ExpiresAt }}</p>
 </div>
 
 <div id="claim-result" class="hidden">
-  <div class="qr">
-    <img id="qr-img" alt="WireGuard QR kód">
-    <p>Naskenuj v aplikaci WireGuard</p>
+  <p class="done">Konfigurace je připravená.</p>
+  <div class="result">
+    <figure class="qr">
+      <img id="qr-img" alt="QR kód s konfigurací WireGuard">
+    </figure>
+    <div class="result-side">
+      ` + claimHowTo + `
+      <a class="btn" id="download-link" href="#">Stáhnout soubor .conf</a>
+    </div>
   </div>
-  <a class="btn" id="download-link" href="#">⬇ Stáhnout konfiguraci</a>
-  <details class="muted"><summary>Zobrazit text konfigurace</summary><pre id="config-text"></pre></details>
-  <p class="muted">Odkaz byl použit a už nebude fungovat. Tuto stránku po importu zavřete – soukromý klíč existuje jen v ní.</p>
+  <details class="secondary"><summary>Zobrazit text konfigurace</summary><pre id="config-text"></pre></details>
+  <p class="warn">Odkaz je teď použitý a znovu nefunguje. Soukromý klíč existuje jen na této stránce: po importu ji zavřete a nikomu ji nepřeposílejte.</p>
 </div>
-</div>
+</main>
 </body>
 </html>`))
 
@@ -393,19 +437,43 @@ var claimResultTmpl = template.Must(template.New("claimResult").Parse(`<!DOCTYPE
 <html lang="cs">
 <head>
 ` + claimHead + `
-<title>WireGuard – {{ .PeerName }}</title>
+<title>VPN přístup – {{ .PeerName }}</title>
+<script src="/assets/claim.js" defer></script>
 </head>
 <body>
-<div class="card">
-<h1>VPN přístup</h1>
-<p>Konfigurace pro: <strong>{{ .PeerName }}</strong></p>
-<div class="qr">
-  <img src="{{ .QR }}" alt="WireGuard QR kód">
-  <p>Naskenuj v aplikaci WireGuard</p>
+<main class="page">
+` + claimBrand + `
+<h1>{{ .PeerName }}</h1>
+<p class="done">Konfigurace je připravená.</p>
+<div class="result">
+  <figure class="qr">
+    <img src="{{ .QR }}" alt="QR kód s konfigurací WireGuard">
+  </figure>
+  <div class="result-side">
+    ` + claimHowTo + `
+    <a class="btn" href="{{ .Download }}" download="{{ .FileName }}">Stáhnout soubor .conf</a>
+  </div>
 </div>
-<a class="btn" href="{{ .Download }}" download="{{ .FileName }}">⬇ Stáhnout konfiguraci</a>
-<details class="muted"><summary>Zobrazit text konfigurace</summary><pre>{{ .Config }}</pre></details>
-<p class="muted">Odkaz byl použit a už nebude fungovat. Tuto stránku nesdílejte a po importu ji zavřete.</p>
-</div>
+<details class="secondary"><summary>Zobrazit text konfigurace</summary><pre>{{ .Config }}</pre></details>
+<p class="warn">Odkaz je teď použitý a znovu nefunguje. Tuto stránku po importu zavřete a nikomu ji nepřeposílejte.</p>
+</main>
+</body>
+</html>`))
+
+// claimErrorTmpl is shown to people who open a claim link in a browser that
+// no longer works, instead of a bare text/plain error.
+var claimErrorTmpl = template.Must(template.New("claimError").Parse(`<!DOCTYPE html>
+<html lang="cs">
+<head>
+` + claimHead + `
+<title>VPN přístup – {{ .Title }}</title>
+</head>
+<body>
+<main class="page">
+` + claimBrand + `
+<h1>{{ .Title }}</h1>
+<p class="lead">{{ .Text }}</p>
+<p class="muted">Požádejte správce VPN o nový odkaz.</p>
+</main>
 </body>
 </html>`))

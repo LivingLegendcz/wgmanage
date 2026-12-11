@@ -29,6 +29,7 @@ const (
 type mockManager struct {
 	mu         sync.Mutex
 	addedPeers map[string]wg.PeerConfig
+	stats      []wg.PeerStats
 }
 
 func (m *mockManager) AddPeer(_ string, pc wg.PeerConfig) error {
@@ -49,7 +50,11 @@ func (m *mockManager) has(pubKey string) bool {
 	_, ok := m.addedPeers[pubKey]
 	return ok
 }
-func (m *mockManager) Stats(_ string) ([]wg.PeerStats, error) { return nil, nil }
+func (m *mockManager) Stats(_ string) ([]wg.PeerStats, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stats, nil
+}
 func (m *mockManager) DevicePublicKey(_ string) (string, error) {
 	return "", fmt.Errorf("mock: no kernel interface")
 }
