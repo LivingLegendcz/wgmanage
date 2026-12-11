@@ -3,77 +3,42 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>WireGuard Manager</title>
-<style>
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: system-ui, sans-serif; background: #f0f2f5; color: #212529; }
-nav { background: #1a1a2e; color: white; padding: 16px 24px; display: flex; align-items: center; gap: 16px; }
-nav h1 { font-size: 1.25rem; font-weight: 600; }
-nav span { opacity: .6; font-size: .875rem; }
-main { padding: 24px; max-width: 1200px; margin: 0 auto; }
-.card { background: white; border-radius: 10px; padding: 24px; margin-bottom: 20px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
-table { width: 100%; border-collapse: collapse; }
-th { text-align: left; padding: 10px 12px; font-size: .8rem; text-transform: uppercase; color: #6c757d; border-bottom: 2px solid #dee2e6; white-space: nowrap; }
-td { padding: 11px 12px; border-bottom: 1px solid #f0f0f0; font-size: .9rem; vertical-align: middle; }
-tr:last-child td { border-bottom: none; }
-tr:hover td { background: #fafafa; }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .75rem; font-weight: 600; }
-.badge-online  { background: #d1fae5; color: #065f46; }
-.badge-offline { background: #fee2e2; color: #991b1b; }
-.badge-disabled{ background: #e5e7eb; color: #374151; }
-.badge-key     { background: #dbeafe; color: #1e40af; }
-.badge-nokey   { background: #fef9c3; color: #92400e; }
-.btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: .875rem; font-weight: 500; transition: opacity .15s; }
-.btn:hover { opacity: .85; }
-.btn-primary   { background: #0d6efd; color: white; }
-.btn-secondary { background: #6c757d; color: white; }
-.btn-warning   { background: #f59e0b; color: white; }
-.btn-danger    { background: #dc3545; color: white; }
-.btn-sm { padding: 4px 10px; font-size: .78rem; }
-.btn-ghost { background: transparent; color: #6c757d; border: 1px solid #dee2e6; }
-.btn-ghost:hover { background: #f8f9fa; }
-input, select, textarea { padding: 8px 12px; border: 1px solid #ced4da; border-radius: 6px; font-size: .9rem; width: 100%; }
-textarea { resize: vertical; min-height: 60px; }
-.form-group { margin-bottom: 14px; }
-label { display: block; margin-bottom: 4px; font-size: .85rem; color: #495057; font-weight: 500; }
-.form-hint { font-size: .78rem; color: #6c757d; margin-top: 3px; }
-.modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 100; align-items: center; justify-content: center; }
-.modal-overlay.open { display: flex; }
-.modal { background: white; border-radius: 12px; padding: 28px; width: 440px; max-width: 95vw; box-shadow: 0 8px 32px rgba(0,0,0,.15); }
-.modal h2 { margin-bottom: 20px; font-size: 1.1rem; }
-.actions { display: flex; gap: 8px; flex-wrap: wrap; }
-#interface-select { background: white; border: 1px solid #dee2e6; padding: 6px 12px; border-radius: 6px; font-size: .875rem; }
-.peer-name { font-weight: 500; }
-.peer-notes { font-size: .78rem; color: #6c757d; margin-top: 2px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.alert { padding: 10px 14px; border-radius: 6px; font-size: .85rem; margin-bottom: 16px; }
-.alert-warning { background: #fef9c3; color: #92400e; border: 1px solid #fcd34d; }
-</style>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
 </head>
 <body>
 
 <!-- Login overlay -->
-<div id="login-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:200;align-items:center;justify-content:center;">
-  <div style="background:white;border-radius:12px;padding:36px;width:380px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.2)">
-    <h2 style="margin-bottom:8px">🔐 Přihlášení</h2>
-    <p style="color:#6c757d;font-size:.875rem;margin-bottom:20px">Zadej API klíč z config.toml</p>
-    <input type="password" id="login-key-input" placeholder="API klíč...">
-    <div id="login-error" style="color:#dc3545;font-size:.8rem;min-height:1.2em;margin:8px 0 12px"></div>
-    <button class="btn btn-primary" style="width:100%" onclick="doLogin()">Přihlásit</button>
+<div id="login-overlay" class="login-overlay">
+  <div class="login-box">
+    <h2>🔐 Přihlášení</h2>
+    <p>Zadej API klíč z config.toml</p>
+    <input type="password" id="login-key-input" placeholder="API klíč..." autocomplete="current-password">
+    <div id="login-error" class="login-error"></div>
+    <button class="btn btn-primary w-100" data-action="login">Přihlásit</button>
   </div>
 </div>
 
 <nav>
   <h1>⚡ WireGuard Manager</h1>
   <span>Správa VPN přístupů</span>
-  <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
-    <select id="interface-select" onchange="loadPeers(this.value)"></select>
-    <button class="btn btn-primary btn-sm" onclick="openAddModal()">+ Přidat peera</button>
+  <div class="nav-right">
+    <button class="btn btn-ghost btn-sm" data-action="show-view" data-view="peers">Peeři</button>
+    <button class="btn btn-ghost btn-sm" data-action="show-view" data-view="audit">Audit log</button>
+    <select id="interface-select"></select>
+    <button class="btn btn-primary btn-sm" data-action="open-add">+ Přidat peera</button>
   </div>
 </nav>
 
 <main>
-  <div class="card">
+  <div class="card" id="view-peers">
     <div id="peers-table">Načítám...</div>
+  </div>
+  <div class="card hidden" id="view-audit">
+    <div id="audit-status" class="audit-status"></div>
+    <div id="audit-table">Načítám...</div>
   </div>
 </main>
 
@@ -82,21 +47,26 @@ label { display: block; margin-bottom: 4px; font-size: .85rem; color: #495057; f
   <div class="modal">
     <h2>Přidat nového peera</h2>
     <div class="form-group">
-      <label>Jméno</label>
+      <label for="new-peer-name">Jméno</label>
       <input type="text" id="new-peer-name" placeholder="martin-laptop">
     </div>
     <div class="form-group">
-      <label>Poznámka <span style="font-weight:400;color:#6c757d">(volitelné)</span></label>
+      <label for="new-peer-notes">Poznámka <span class="optional">(volitelné)</span></label>
       <input type="text" id="new-peer-notes" placeholder="">
     </div>
     <div class="form-group">
-      <label>Platnost do <span style="font-weight:400;color:#6c757d">(prázdné = neomezeně)</span></label>
+      <label for="new-peer-expires">Platnost do <span class="optional">(prázdné = neomezeně)</span></label>
       <input type="datetime-local" id="new-peer-expires">
     </div>
-    <div id="add-peer-error" style="color:#dc3545;font-size:.85rem;min-height:1em;margin-bottom:8px"></div>
+    <div class="form-group">
+      <label for="new-peer-pubkey">Veřejný klíč <span class="optional">(volitelné)</span></label>
+      <input type="text" id="new-peer-pubkey" placeholder="base64 – jen pokud si klient vygeneroval klíče sám">
+      <div class="form-hint">Prázdné = klíče se vytvoří až u uživatele v prohlížeči při otevření odkazu, nebo na serveru.</div>
+    </div>
+    <div id="add-peer-error" class="msg-error"></div>
     <div class="actions">
-      <button class="btn btn-primary" id="add-peer-btn" onclick="addPeer()">Přidat</button>
-      <button class="btn btn-ghost" onclick="document.getElementById('add-peer-modal').classList.remove('open')">Zrušit</button>
+      <button class="btn btn-primary" id="add-peer-btn" data-action="add-peer">Přidat</button>
+      <button class="btn btn-ghost" data-action="close-modal">Zrušit</button>
     </div>
   </div>
 </div>
@@ -107,32 +77,32 @@ label { display: block; margin-bottom: 4px; font-size: .85rem; color: #495057; f
     <h2>Upravit peera</h2>
     <input type="hidden" id="edit-peer-id">
     <div class="form-group">
-      <label>Jméno</label>
+      <label for="edit-peer-name">Jméno</label>
       <input type="text" id="edit-peer-name">
     </div>
     <div class="form-group">
-      <label>Poznámka</label>
+      <label for="edit-peer-notes">Poznámka</label>
       <textarea id="edit-peer-notes" rows="2"></textarea>
     </div>
     <div class="form-group">
       <label>Platnost</label>
-      <label style="display:flex;align-items:center;gap:8px;font-weight:400;margin-bottom:8px;cursor:pointer">
-        <input type="checkbox" id="edit-peer-unlimited" onchange="toggleExpiry(this.checked)">
+      <label class="check-label">
+        <input type="checkbox" id="edit-peer-unlimited">
         Neomezená platnost
       </label>
       <input type="datetime-local" id="edit-peer-expires">
     </div>
-    <div id="edit-peer-error" style="color:#dc3545;font-size:.85rem;min-height:1em;margin-bottom:8px"></div>
+    <div id="edit-peer-error" class="msg-error"></div>
     <div class="actions">
-      <button class="btn btn-primary" id="edit-peer-btn" onclick="savePeer()">Uložit</button>
-      <button class="btn btn-ghost" onclick="document.getElementById('edit-peer-modal').classList.remove('open')">Zrušit</button>
+      <button class="btn btn-primary" id="edit-peer-btn" data-action="save-peer">Uložit</button>
+      <button class="btn btn-ghost" data-action="close-modal">Zrušit</button>
     </div>
-    <hr style="margin:20px 0;border:none;border-top:1px solid #dee2e6">
+    <hr class="sep">
     <div>
-      <div style="font-size:.85rem;font-weight:500;margin-bottom:8px;color:#495057">Rotace klíčů</div>
-      <div style="font-size:.8rem;color:#6c757d;margin-bottom:10px">Vygeneruje nový klíčový pár. Uživatel musí stáhnout novou konfiguraci — stará přestane fungovat.</div>
-      <button class="btn btn-warning btn-sm" id="rotate-keys-btn" onclick="rotateKeys()">🔄 Obnovit klíče</button>
-      <div id="rotate-keys-result" style="font-size:.8rem;margin-top:8px"></div>
+      <div class="section-title">Rotace klíčů</div>
+      <div class="section-text">Vygeneruje nový klíčový pár na serveru. Uživatel musí stáhnout novou konfiguraci — stará přestane fungovat. Bezpečnější varianta: pošli uživateli nový odkaz, klíče si vytvoří sám v prohlížeči.</div>
+      <button class="btn btn-warning btn-sm" id="rotate-keys-btn" data-action="rotate-keys">🔄 Obnovit klíče</button>
+      <div id="rotate-keys-result" class="msg-small"></div>
     </div>
   </div>
 </div>
@@ -143,17 +113,17 @@ label { display: block; margin-bottom: 4px; font-size: .85rem; color: #495057; f
     <h2>Odeslat konfiguraci emailem</h2>
     <input type="hidden" id="email-peer-id">
     <div class="form-group">
-      <label>Emailová adresa příjemce</label>
+      <label for="email-to">Emailová adresa příjemce</label>
       <input type="email" id="email-to" placeholder="user@example.com">
     </div>
-    <p style="font-size:.8rem;color:#6c757d;margin-bottom:12px">
+    <p class="modal-text">
       Email bude obsahovat QR kód, konfigurační soubor jako přílohu a jednorázový odkaz ke stažení.
     </p>
-    <div id="email-error" style="color:#dc3545;font-size:.85rem;min-height:1em;margin-bottom:8px"></div>
-    <div id="email-success" style="color:#10b981;font-size:.85rem;min-height:1em;margin-bottom:8px"></div>
+    <div id="email-error" class="msg-error"></div>
+    <div id="email-success" class="msg-success"></div>
     <div class="actions">
-      <button class="btn btn-primary" id="email-send-btn" onclick="sendEmail()">📧 Odeslat</button>
-      <button class="btn btn-ghost" onclick="document.getElementById('email-modal').classList.remove('open')">Zavřít</button>
+      <button class="btn btn-primary" id="email-send-btn" data-action="send-email">📧 Odeslat</button>
+      <button class="btn btn-ghost" data-action="close-modal">Zavřít</button>
     </div>
   </div>
 </div>
@@ -164,15 +134,15 @@ label { display: block; margin-bottom: 4px; font-size: .85rem; color: #495057; f
     <h2>Odeslat přes Threema</h2>
     <input type="hidden" id="threema-peer-id">
     <div class="form-group">
-      <label>Threema ID příjemce</label>
-      <input type="text" id="threema-id-input" placeholder="např. ABCD1234" maxlength="8" style="text-transform:uppercase">
+      <label for="threema-id-input">Threema ID příjemce</label>
+      <input type="text" id="threema-id-input" class="uppercase" placeholder="např. ABCD1234" maxlength="8">
       <div class="form-hint">8znakový identifikátor (písmena + číslice). Uživatel ho najde v Threema → Profil → Threema ID.</div>
     </div>
-    <div id="threema-error" style="color:#dc3545;font-size:.85rem;min-height:1em;margin-bottom:8px"></div>
-    <div id="threema-success" style="color:#10b981;font-size:.85rem;min-height:1em;margin-bottom:8px"></div>
+    <div id="threema-error" class="msg-error"></div>
+    <div id="threema-success" class="msg-success"></div>
     <div class="actions">
-      <button class="btn btn-primary" id="threema-send-btn" onclick="sendThreema()">🔒 Odeslat</button>
-      <button class="btn btn-ghost" onclick="document.getElementById('threema-modal').classList.remove('open')">Zavřít</button>
+      <button class="btn btn-primary" id="threema-send-btn" data-action="send-threema">🔒 Odeslat</button>
+      <button class="btn btn-ghost" data-action="close-modal">Zavřít</button>
     </div>
   </div>
 </div>
@@ -181,415 +151,14 @@ label { display: block; margin-bottom: 4px; font-size: .85rem; color: #495057; f
 <div class="modal-overlay" id="token-modal">
   <div class="modal">
     <h2>Odkaz pro uživatele</h2>
-    <p style="font-size:.85rem;color:#6c757d;margin-bottom:8px">Pošli tento odkaz uživateli. Platí 24 hodin, lze použít jen jednou.</p>
-    <p id="token-url" style="word-break:break-all;background:#f8f9fa;padding:12px;border-radius:6px;font-family:monospace;font-size:.82rem;margin-bottom:16px"></p>
+    <p class="modal-lead">Pošli tento odkaz uživateli. Platí 24 hodin, lze použít jen jednou. Klíče si uživatel vygeneruje přímo ve svém prohlížeči.</p>
+    <p id="token-url" class="token-url"></p>
     <div class="actions">
-      <button class="btn btn-primary" onclick="copyToken()">📋 Kopírovat</button>
-      <button class="btn btn-ghost" onclick="document.getElementById('token-modal').classList.remove('open')">Zavřít</button>
+      <button class="btn btn-primary" id="copy-token-btn" data-action="copy-token">📋 Kopírovat</button>
+      <button class="btn btn-ghost" data-action="close-modal">Zavřít</button>
     </div>
   </div>
 </div>
 
-<script>
-const API = '/api/v1';
-let currentIface = '';
-const peersCache = new Map(); // id → peer object
-
-function getKey() { return sessionStorage.getItem('apiKey') || ''; }
-
-function showLogin(msg) {
-  document.getElementById('login-overlay').style.display = 'flex';
-  if (msg) document.getElementById('login-error').textContent = msg;
-}
-function hideLogin() {
-  document.getElementById('login-overlay').style.display = 'none';
-  document.getElementById('login-error').textContent = '';
-}
-
-async function doLogin() {
-  const key = document.getElementById('login-key-input').value.trim();
-  if (!key) return;
-  const r = await fetch(API + '/interfaces', { headers: { 'Authorization': 'Bearer ' + key } });
-  if (r.status === 401) { document.getElementById('login-error').textContent = 'Neplatný klíč'; return; }
-  sessionStorage.setItem('apiKey', key);
-  hideLogin();
-  loadInterfaces();
-}
-document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && document.getElementById('login-overlay').style.display === 'flex') doLogin();
-});
-
-async function apiFetch(path, opts={}) {
-  if (!getKey()) { showLogin(); throw new Error('no key'); }
-  const r = await fetch(API + path, {
-    headers: { 'Authorization': 'Bearer ' + getKey(), 'Content-Type': 'application/json' },
-    ...opts
-  });
-  if (r.status === 401) { sessionStorage.removeItem('apiKey'); showLogin('Klíč expiroval nebo byl změněn'); throw new Error('unauthorized'); }
-  return r;
-}
-
-async function loadInterfaces() {
-  try {
-    const r = await apiFetch('/interfaces');
-    const data = await r.json();
-    const sel = document.getElementById('interface-select');
-    sel.innerHTML = '';
-    Object.keys(data).forEach(k => {
-      const o = document.createElement('option');
-      o.value = k; o.textContent = k;
-      sel.appendChild(o);
-    });
-    if (sel.options.length > 0) { currentIface = sel.value; loadPeers(currentIface); }
-  } catch(e) {}
-}
-
-async function loadPeers(iface) {
-  currentIface = iface;
-  let r;
-  try { r = await apiFetch(`/interfaces/${iface}/peers`); } catch(e) { return; }
-  const peers = await r.json();
-  peersCache.clear();
-  peers.forEach(p => peersCache.set(p.id, p));
-
-  const tbody = peers.map(p => {
-    const statusBadge = !p.enabled
-      ? '<span class="badge badge-disabled">vypnuto</span>'
-      : p.online
-        ? '<span class="badge badge-online">online</span>'
-        : '<span class="badge badge-offline">offline</span>';
-
-    const keyBadge = p.has_private_key
-      ? '<span class="badge badge-key" title="Privátní klíč uložen — lze vydat konfiguraci">🔑 klíč</span>'
-      : '<span class="badge badge-nokey" title="Privátní klíč není dostupný — importováno, nelze vydat konfiguraci">⚠ bez klíče</span>';
-
-    const handshake = p.last_handshake ? new Date(p.last_handshake).toLocaleString('cs') : '—';
-    const traffic = p.rx_bytes ? formatBytes(p.rx_bytes) + ' / ' + formatBytes(p.tx_bytes) : '—';
-
-    // Expiry display
-    let expiryHtml = '<span style="color:#6c757d">—</span>';
-    if (p.expires_at) {
-      const exp = new Date(p.expires_at);
-      const now = new Date();
-      const daysLeft = Math.ceil((exp - now) / 86400000);
-      const expStr = exp.toLocaleDateString('cs');
-      if (daysLeft < 0) {
-        expiryHtml = `<span style="color:#dc3545;font-weight:500">Expirováno<br><small>${expStr}</small></span>`;
-      } else if (daysLeft <= 7) {
-        expiryHtml = `<span style="color:#f59e0b;font-weight:500">Za ${daysLeft}d<br><small>${expStr}</small></span>`;
-      } else {
-        expiryHtml = `<span style="color:#495057">${expStr}</span>`;
-      }
-    } else {
-      expiryHtml = '<span style="color:#10b981;font-size:.8rem">∞ neomezeno</span>';
-    }
-
-    const notesHtml = p.notes
-      ? `<div class="peer-notes" title="${escHtml(p.notes)}">${escHtml(p.notes.split('—')[0].trim())}</div>`
-      : '';
-
-    const linkBtn = p.has_private_key
-      ? `<button class="btn btn-sm btn-primary" onclick="genToken('${p.id}')">🔗 Odkaz</button>`
-      : `<button class="btn btn-sm btn-secondary" title="Privátní klíč není dostupný" disabled style="opacity:.5">🔗 Odkaz</button>`;
-
-    const emailBtn = p.has_private_key
-      ? `<button class="btn btn-sm btn-secondary" onclick="openEmailModal('${p.id}')" title="Odeslat emailem">📧</button>`
-      : `<button class="btn btn-sm btn-secondary" disabled style="opacity:.4" title="Privátní klíč není dostupný">📧</button>`;
-
-    const threemaBtn = p.has_private_key
-      ? `<button class="btn btn-sm btn-secondary" onclick="openThreemaModal('${p.id}')" title="Odeslat přes Threema">🔒</button>`
-      : `<button class="btn btn-sm btn-secondary" disabled style="opacity:.4" title="Privátní klíč není dostupný">🔒</button>`;
-
-    const toggleBtn = p.enabled
-      ? `<button class="btn btn-sm btn-ghost" onclick="togglePeer('${p.id}', false)">⏸</button>`
-      : `<button class="btn btn-sm btn-ghost" onclick="togglePeer('${p.id}', true)">▶</button>`;
-
-    return `<tr>
-      <td>
-        <div class="peer-name">${escHtml(p.name)}</div>
-        ${notesHtml}
-      </td>
-      <td><code>${p.allowed_ips}</code></td>
-      <td>${statusBadge} ${keyBadge}</td>
-      <td style="font-size:.85rem">${expiryHtml}</td>
-      <td style="font-size:.82rem;color:#6c757d">${handshake}</td>
-      <td style="color:#6c757d;font-size:.82rem">${traffic}</td>
-      <td>
-        <div class="actions">
-          ${linkBtn}
-          ${emailBtn}
-          ${threemaBtn}
-          <button class="btn btn-sm btn-warning" onclick="openEditModal('${p.id}')">✏️</button>
-          ${toggleBtn}
-          <button class="btn btn-sm btn-danger" onclick="deletePeer('${escHtml(p.id)}')">🗑</button>
-        </div>
-      </td>
-    </tr>`;
-  }).join('');
-
-  document.getElementById('peers-table').innerHTML = `
-    <table>
-      <thead><tr><th>Jméno</th><th>IP adresa</th><th>Status</th><th>Platnost</th><th>Poslední spojení</th><th>RX / TX</th><th>Akce</th></tr></thead>
-      <tbody>${tbody || '<tr><td colspan="6" style="text-align:center;color:#6c757d;padding:32px">Žádní peeři. Přidej prvního!</td></tr>'}</tbody>
-    </table>`;
-}
-
-// ── Add peer ──────────────────────────────────────────────────────────────
-
-function openAddModal() {
-  document.getElementById('new-peer-name').value = '';
-  document.getElementById('new-peer-notes').value = '';
-  document.getElementById('new-peer-expires').value = '';
-  document.getElementById('add-peer-error').textContent = '';
-  document.getElementById('add-peer-modal').classList.add('open');
-  setTimeout(() => document.getElementById('new-peer-name').focus(), 50);
-}
-
-async function addPeer() {
-  const name = document.getElementById('new-peer-name').value.trim();
-  if (!name) { document.getElementById('add-peer-error').textContent = 'Jméno je povinné'; return; }
-  const body = { name, notes: document.getElementById('new-peer-notes').value };
-  const exp = document.getElementById('new-peer-expires').value;
-  if (exp) body.expires_at = new Date(exp).toISOString();
-  const btn = document.getElementById('add-peer-btn');
-  btn.disabled = true; btn.textContent = 'Přidávám…';
-  try {
-    const r = await apiFetch(`/interfaces/${currentIface}/peers`, { method: 'POST', body: JSON.stringify(body) });
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      document.getElementById('add-peer-error').textContent = err.error || `Chyba ${r.status}`;
-      return;
-    }
-    document.getElementById('add-peer-modal').classList.remove('open');
-    loadPeers(currentIface);
-  } catch(e) {
-    if (e.message !== 'no key' && e.message !== 'unauthorized')
-      document.getElementById('add-peer-error').textContent = 'Síťová chyba';
-  } finally { btn.disabled = false; btn.textContent = 'Přidat'; }
-}
-
-// ── Edit peer ─────────────────────────────────────────────────────────────
-
-function openEditModal(id) {
-  const p = peersCache.get(id);
-  if (!p) return;
-  document.getElementById('edit-peer-id').value = id;
-  document.getElementById('edit-peer-name').value = p.name;
-  document.getElementById('edit-peer-notes').value = p.notes || '';
-  document.getElementById('edit-peer-error').textContent = '';
-  document.getElementById('rotate-keys-result').textContent = '';
-
-  const unlimited = !p.expires_at;
-  document.getElementById('edit-peer-unlimited').checked = unlimited;
-  const expiresInput = document.getElementById('edit-peer-expires');
-  expiresInput.disabled = unlimited;
-  if (p.expires_at) {
-    const d = new Date(p.expires_at);
-    expiresInput.value = new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,16);
-  } else {
-    expiresInput.value = '';
-  }
-  document.getElementById('edit-peer-modal').classList.add('open');
-  setTimeout(() => document.getElementById('edit-peer-name').focus(), 50);
-}
-
-function toggleExpiry(unlimited) {
-  const input = document.getElementById('edit-peer-expires');
-  input.disabled = unlimited;
-  if (unlimited) input.value = '';
-}
-
-async function rotateKeys() {
-  const id = document.getElementById('edit-peer-id').value;
-  if (!confirm('Opravdu obnovit klíče? Stávající konfigurace uživatele přestane fungovat.')) return;
-  const btn = document.getElementById('rotate-keys-btn');
-  const result = document.getElementById('rotate-keys-result');
-  btn.disabled = true; btn.textContent = 'Obnovuji…';
-  try {
-    const r = await apiFetch(`/interfaces/${currentIface}/peers/${id}/rotate-keys`, { method: 'POST' });
-    if (r.ok) {
-      result.style.color = '#10b981';
-      result.textContent = '✓ Klíče obnoveny. Vygeneruj nový odkaz pro uživatele.';
-      loadPeers(currentIface);
-    } else {
-      const err = await r.json().catch(() => ({}));
-      result.style.color = '#dc3545';
-      result.textContent = err.error || `Chyba ${r.status}`;
-    }
-  } catch(e) { result.style.color='#dc3545'; result.textContent='Síťová chyba'; }
-  finally { btn.disabled = false; btn.textContent = '🔄 Obnovit klíče'; }
-}
-
-async function savePeer() {
-  const id = document.getElementById('edit-peer-id').value;
-  const name = document.getElementById('edit-peer-name').value.trim();
-  if (!name) { document.getElementById('edit-peer-error').textContent = 'Jméno je povinné'; return; }
-  const body = { name, notes: document.getElementById('edit-peer-notes').value };
-  const unlimited = document.getElementById('edit-peer-unlimited').checked;
-  const exp = document.getElementById('edit-peer-expires').value;
-  body.expires_at = (!unlimited && exp) ? new Date(exp).toISOString() : null;
-  const btn = document.getElementById('edit-peer-btn');
-  btn.disabled = true; btn.textContent = 'Ukládám…';
-  try {
-    const r = await apiFetch(`/interfaces/${currentIface}/peers/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      document.getElementById('edit-peer-error').textContent = err.error || `Chyba ${r.status}`;
-      return;
-    }
-    document.getElementById('edit-peer-modal').classList.remove('open');
-    loadPeers(currentIface);
-  } catch(e) {
-    if (e.message !== 'no key' && e.message !== 'unauthorized')
-      document.getElementById('edit-peer-error').textContent = 'Síťová chyba';
-  } finally { btn.disabled = false; btn.textContent = 'Uložit'; }
-}
-
-// ── Email ─────────────────────────────────────────────────────────────────
-
-function openEmailModal(id) {
-  document.getElementById('email-peer-id').value = id;
-  document.getElementById('email-to').value = '';
-  document.getElementById('email-error').textContent = '';
-  document.getElementById('email-success').textContent = '';
-  document.getElementById('email-send-btn').disabled = false;
-  document.getElementById('email-send-btn').textContent = '📧 Odeslat';
-  document.getElementById('email-modal').classList.add('open');
-  setTimeout(() => document.getElementById('email-to').focus(), 50);
-}
-
-async function sendEmail() {
-  const id = document.getElementById('email-peer-id').value;
-  const to = document.getElementById('email-to').value.trim();
-  if (!to) { document.getElementById('email-error').textContent = 'Zadej emailovou adresu'; return; }
-  const btn = document.getElementById('email-send-btn');
-  btn.disabled = true; btn.textContent = 'Odesílám…';
-  document.getElementById('email-error').textContent = '';
-  document.getElementById('email-success').textContent = '';
-  try {
-    const r = await apiFetch(`/interfaces/${currentIface}/peers/${id}/send/email`, {
-      method: 'POST', body: JSON.stringify({ to })
-    });
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      document.getElementById('email-error').textContent = err.error || `Chyba ${r.status}`;
-      return;
-    }
-    document.getElementById('email-success').textContent = `✓ Email odeslán na ${to}`;
-    btn.textContent = '✓ Odesláno';
-  } catch(e) {
-    if (e.message !== 'no key' && e.message !== 'unauthorized')
-      document.getElementById('email-error').textContent = 'Síťová chyba';
-    btn.disabled = false; btn.textContent = '📧 Odeslat';
-  }
-}
-
-// ── Threema ───────────────────────────────────────────────────────────────
-
-function openThreemaModal(id) {
-  document.getElementById('threema-peer-id').value = id;
-  document.getElementById('threema-id-input').value = '';
-  document.getElementById('threema-error').textContent = '';
-  document.getElementById('threema-success').textContent = '';
-  document.getElementById('threema-send-btn').disabled = false;
-  document.getElementById('threema-send-btn').textContent = '🔒 Odeslat';
-  document.getElementById('threema-modal').classList.add('open');
-  setTimeout(() => document.getElementById('threema-id-input').focus(), 50);
-}
-
-async function sendThreema() {
-  const id = document.getElementById('threema-peer-id').value;
-  const threemaId = document.getElementById('threema-id-input').value.trim().toUpperCase();
-  if (!threemaId || threemaId.length !== 8) {
-    document.getElementById('threema-error').textContent = 'Threema ID musí mít přesně 8 znaků'; return;
-  }
-  const btn = document.getElementById('threema-send-btn');
-  btn.disabled = true; btn.textContent = 'Odesílám…';
-  document.getElementById('threema-error').textContent = '';
-  document.getElementById('threema-success').textContent = '';
-  try {
-    const r = await apiFetch(`/interfaces/${currentIface}/peers/${id}/send/threema`, {
-      method: 'POST', body: JSON.stringify({ threema_id: threemaId })
-    });
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      document.getElementById('threema-error').textContent = err.error || `Chyba ${r.status}`;
-      btn.disabled = false; btn.textContent = '🔒 Odeslat';
-      return;
-    }
-    document.getElementById('threema-success').textContent = `✓ Odesláno na ${threemaId}`;
-    btn.textContent = '✓ Odesláno';
-  } catch(e) {
-    if (e.message !== 'no key' && e.message !== 'unauthorized')
-      document.getElementById('threema-error').textContent = 'Síťová chyba';
-    btn.disabled = false; btn.textContent = '🔒 Odeslat';
-  }
-}
-
-// ── Token ─────────────────────────────────────────────────────────────────
-
-async function genToken(id) {
-  try {
-    const r = await apiFetch(`/interfaces/${currentIface}/peers/${id}/tokens`, {
-      method: 'POST', body: JSON.stringify({ delivery: 'link', ttl_hours: 24 })
-    });
-    const data = await r.json();
-    document.getElementById('token-url').textContent = data.claim_url;
-    document.getElementById('token-modal').classList.add('open');
-  } catch(e) {}
-}
-
-function copyToken() {
-  navigator.clipboard.writeText(document.getElementById('token-url').textContent)
-    .then(() => { const btn = event.target; btn.textContent = '✓ Zkopírováno'; setTimeout(() => btn.textContent = '📋 Kopírovat', 2000); });
-}
-
-// ── Toggle / Delete ───────────────────────────────────────────────────────
-
-async function togglePeer(id, enable) {
-  try {
-    await apiFetch(`/interfaces/${currentIface}/peers/${id}/${enable ? 'enable' : 'disable'}`, { method: 'POST' });
-    loadPeers(currentIface);
-  } catch(e) {}
-}
-
-async function deletePeer(id) {
-  // The name is looked up here instead of being inlined into the onclick
-  // attribute — HTML-escaping does not protect a JavaScript string context.
-  const name = (peersCache.get(id) || {}).name || id;
-  if (!confirm(`Opravdu smazat "${name}"?\nTato operace je nevratná — klíče budou zrušeny.`)) return;
-  try {
-    await apiFetch(`/interfaces/${currentIface}/peers/${id}`, { method: 'DELETE' });
-    loadPeers(currentIface);
-  } catch(e) {}
-}
-
-// ── Utils ─────────────────────────────────────────────────────────────────
-
-function formatBytes(b) {
-  if (b < 1024) return b + ' B';
-  if (b < 1048576) return (b/1024).toFixed(1) + ' KB';
-  return (b/1048576).toFixed(1) + ' MB';
-}
-
-function escHtml(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-}
-
-// Close modals on overlay click
-document.querySelectorAll('.modal-overlay').forEach(el => {
-  el.addEventListener('click', e => { if (e.target === el) el.classList.remove('open'); });
-});
-
-// Enter in edit modal saves
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') document.querySelectorAll('.modal-overlay.open').forEach(el => el.classList.remove('open'));
-});
-
-// ── Init ──────────────────────────────────────────────────────────────────
-
-if (getKey()) { loadInterfaces(); } else { showLogin(); }
-setInterval(() => { if (getKey() && currentIface) loadPeers(currentIface); }, 30000);
-</script>
 </body>
 </html>

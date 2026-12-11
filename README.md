@@ -205,6 +205,10 @@ wgmanage import [--endpoint vpn.example.com]
 wgmanage interface setup [-i wg0]
 wgmanage tls fingerprint                              # otisk self-signed certifikátu
 
+# Audit log
+wgmanage audit tail [-n 50] [--json]                # poslední změny (kdo, odkud, co)
+wgmanage audit verify [--file zaloha/audit.jsonl]   # ověří neporušenost hash řetězce
+
 # Záloha a klíče
 wgmanage backup --out backup-$(date +%Y%m%d).zip
 wgmanage apikey generate         # nový API klíč pro web UI / REST API
@@ -224,7 +228,7 @@ GET    /api/v1/interfaces/{iface}/status           # live stats z kernelu
 
 # Peers
 GET    /api/v1/interfaces/{iface}/peers
-POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče)
+POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta)
 GET    /api/v1/interfaces/{iface}/peers/{id}
 PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled
 DELETE /api/v1/interfaces/{iface}/peers/{id}
@@ -241,14 +245,16 @@ GET    /api/v1/interfaces/{iface}/peers/{id}/tokens
 DELETE /api/v1/tokens/{id}                                 # revokovat token (ID z create/list)
 
 # Systém
-GET    /api/v1/backup    # ZIP záloha (peers.yaml + peers-secrets.yaml)
+GET    /api/v1/audit?limit=200   # audit log (nejnovější první) + výsledek ověření řetězce
+GET    /api/v1/backup    # ZIP záloha (peers.yaml + peers-secrets.yaml + audit.jsonl)
 GET    /healthz          # liveness check (bez auth)
 ```
 
 Veřejné endpointy (bez auth, HMAC-chráněné tokeny, rate-limited):
 ```
 GET  /claim/{token}           # potvrzovací stránka (bez tajných dat, náhledy odkazů token nespálí)
-POST /claim/{token}           # spálí token a vrátí QR kód + konfiguraci v jedné odpovědi
+POST /claim/{token}/pubkey    # klíče z prohlížeče: přijme jen veřejný klíč, spálí token, vrátí konfiguraci bez privátního klíče
+POST /claim/{token}           # záložní cesta: spálí token a vrátí QR kód + konfiguraci se serverovým klíčem
 GET  /claim/{token}/download  # přímé stažení .conf pro skripty (jednorázové — token se zneplatní)
 ```
 
@@ -261,13 +267,24 @@ Přístupný na `https://10.10.0.1` (přes VPN tunel). Přihlášení přes API 
 | Tabulka peerů | Live status online/offline, platnost, RX/TX, indikátor klíče 🔑/⚠ |
 | Přidat peera | Jméno, poznámka, platnost (checkbox neomezeně) |
 | Editovat peera | Přejmenovat, upravit poznámku, změnit platnost, rotovat klíče |
-| 🔗 Odkaz | Jednorázový HTTPS claim link (24h) — uživatel naskenuje QR nebo stáhne `.conf` |
+| 🔗 Odkaz | Jednorázový HTTPS claim link (24h) — klíče si uživatel vygeneruje v prohlížeči, pak naskenuje QR nebo stáhne `.conf` |
+| Audit log | Záložka se všemi změnami a stavem hash řetězce |
 | 📧 Email | Odeslat claim link na e-mail (`.conf` + QR jen s `attach_config = true`) |
 | 🔒 Threema | Odeslat claim link na Threema ID uživatele |
 | Zakázat / Smazat | Okamžité odpojení z kernelu, nevratné smazání klíčů |
 | Záloha | Stáhnout ZIP se všemi daty |
 
 ## Bezpečnost
+
+### Klíče generované v prohlížeči
+
+Claim stránka vygeneruje pár klíčů X25519 přímo v prohlížeči uživatele (WebCrypto, se záložní implementací v JS). Na server odejde jen veřejný klíč; server k němu vytvoří nový preshared klíč a vrátí konfiguraci se zástupným textem místo privátního klíče. Prohlížeč si ji doplní, vykreslí QR kód a nabídne soubor ke stažení. Server privátní klíč nikdy nevidí, v `peers-secrets.yaml` zůstane jen PSK a peer je v UI označen 🔐 *klíč u klienta*. Únik serveru tak neznamená únik klíčů klientů.
+
+Takové peery nejde poslat e-mailem/Threemou s přiloženou konfigurací (server ji neumí sestavit); nový odkaz ale funguje vždy a uživatel si při něm vytvoří nové klíče. Pro automatizaci lze peera přidat rovnou s vlastním veřejným klíčem (`POST …/peers` s `"public_key"`). Pokud server privátní klíč má (peeři vytvoření dřív), nabízí claim stránka i původní cestu jako záložní.
+
+### Audit log
+
+Každá změna přes API, CLI i claim odkaz (vytvoření, úprava, zapnutí/vypnutí, smazání, rotace klíčů, export konfigurace, odeslání, vytvoření/revokace odkazu, záloha, neúspěšné přihlášení) se zapíše do `data_dir/audit.jsonl`: kdo (`api-key`, `cli:<uživatel>`, `claim-link`), odkud (IP, request ID), co a s jakým výsledkem. Do logu se nikdy nedostanou klíče, tokeny ani konfigurace. Každý záznam obsahuje HMAC‑SHA256 (klíč odvozený z `master_secret`) navázaný na předchozí záznam, takže změna, smazání nebo přeházení záznamů se pozná (`wgmanage audit verify`, záložka v UI). Záznamy jdou zároveň do journald (`journalctl -u wgmanage | grep audit`).
 
 | Vrstva | Mechanismus |
 |---|---|
@@ -283,7 +300,9 @@ Přístupný na `https://10.10.0.1` (přes VPN tunel). Přihlášení přes API 
 | Soubory | Atomic write (tmp + fsync + rename + fsync adresáře), `peers-secrets.yaml` perm 600, při běhu pod rootem vlastník = vlastník data_dir |
 | In-process safety | `sync.Mutex` + flock — concurrent requests nemohou dostat stejnou IP |
 | Rotace klíčů | `rotate-keys` ověří peera předem, při chybě vrátí původní klíč |
-| systemd | `CAP_NET_ADMIN` (ne root), `ProtectSystem=strict`, `NoNewPrivileges=true` |
+| systemd | `CAP_NET_ADMIN` (ne root), `ProtectSystem=strict`, `NoNewPrivileges=true`, seccomp `SystemCallFilter=@system-service`, `RestrictAddressFamilies`, `MemoryDenyWriteExecute`, `Protect*` (ověř `systemd-analyze security wgmanage`) |
+| Web UI / claim | CSP bez `unsafe-inline` (`script-src 'self'; style-src 'self'`), žádné inline skripty, styly ani `onclick` |
+| CI | GitHub Actions: build, `go vet`, testy s `-race`, gofmt, staticcheck, govulncheck (i týdně), kontrola systemd unitu; Dependabot |
 | Rate limiting | Klouzavé okno; 200 req/min (admin), 20 req/min (/claim) na IPv4 adresu nebo IPv6 /64, globálně 600 req/min na /claim |
 | Audit přihlášení | Neúspěšná autentizace a odmítnutí allowlistem se logují s IP (pro fail2ban) |
 | Validace vstupu | Název: max 64 znaků; subnet: CIDR max /16, bez překryvu s jiným interfacem; port: unikátní; endpoint: hostname/IP + port; DNS: IP + search domény |

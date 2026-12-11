@@ -202,12 +202,17 @@ func (h *TokensHandler) ClaimPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peer := wg.FindPeer(iface, t.PeerID)
+	hasServerKey := false
+	if sec, err := h.secrets.Get(t.PeerID); err == nil && sec.PrivateKey != "" {
+		hasServerKey = true
+	}
 	setNoStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := claimPageTmpl.Execute(w, map[string]any{
-		"PeerName":  peer.Name,
-		"Token":     tok,
-		"ExpiresAt": t.ExpiresAt.Format("2 Jan 2006 15:04 MST"),
+		"PeerName":     peer.Name,
+		"Token":        tok,
+		"ExpiresAt":    t.ExpiresAt.Format("2 Jan 2006 15:04 MST"),
+		"HasServerKey": hasServerKey,
 	}); err != nil {
 		slog.Error("claim page render", "err", err)
 	}
@@ -328,37 +333,58 @@ func decodeJSON(r *http.Request, v any) error {
 	return nil
 }
 
-const claimStyle = `<style>
-body { font-family: system-ui, sans-serif; max-width: 480px; margin: 60px auto; padding: 0 20px; text-align: center; background: #f8f9fa; }
-h1 { color: #212529; }
-.card { background: white; border-radius: 12px; padding: 32px; box-shadow: 0 2px 8px rgba(0,0,0,.1); }
-.qr { margin: 24px 0; }
-.qr img { width: 240px; height: 240px; border: 1px solid #dee2e6; border-radius: 8px; }
-.btn { display: inline-block; padding: 12px 28px; background: #0d6efd; color: white; border: 0; border-radius: 8px; text-decoration: none; font-size: 1rem; margin-top: 16px; cursor: pointer; }
-.btn:hover { background: #0b5ed7; }
-.muted { color: #6c757d; font-size: .875rem; margin-top: 16px; }
-pre { text-align: left; background: #f1f3f5; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: .75rem; }
-</style>`
+// Claim pages carry no inline CSS or JS (the CSP forbids it); styles and the
+// browser-side key generation live in /assets/.
+const claimHead = `<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="/assets/claim.css">`
 
 var claimPageTmpl = template.Must(template.New("claim").Parse(`<!DOCTYPE html>
 <html lang="cs">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+` + claimHead + `
 <title>WireGuard – {{ .PeerName }}</title>
-` + claimStyle + `
+<script src="/assets/qrcode.js" defer></script>
+<script src="/assets/claim.js" defer></script>
 </head>
 <body>
 <div class="card">
 <h1>VPN přístup</h1>
 <p>Konfigurace pro: <strong>{{ .PeerName }}</strong></p>
+
+<div id="claim-start">
 <p>Odkaz je jednorázový. Po kliknutí se zobrazí QR kód a soubor ke stažení
 <strong>jen jednou</strong> – mějte připravenou aplikaci WireGuard.</p>
+
+<div id="claim-js" class="hidden">
+  <button class="btn" type="button" id="client-claim-btn" data-endpoint="/claim/{{ .Token }}/pubkey">Vygenerovat klíče a zobrazit konfiguraci</button>
+  <p class="note">🔐 Klíče se vytvoří přímo ve vašem prohlížeči. Soukromý klíč nikdy neopustí toto zařízení – server ho nezná.</p>
+</div>
+<div id="claim-error" class="error hidden"></div>
+
+{{ if .HasServerKey }}
+<details id="legacy-claim" class="secondary">
+<summary>Nefunguje to? Stáhnout konfiguraci vytvořenou serverem</summary>
 <form method="post" action="/claim/{{ .Token }}">
-  <button class="btn" type="submit">Zobrazit konfiguraci</button>
+  <button class="btn btn-secondary" type="submit">Zobrazit konfiguraci ze serveru</button>
 </form>
+</details>
+{{ else }}
+<noscript><p class="error">Pro vytvoření konfigurace je potřeba zapnout JavaScript.</p></noscript>
+{{ end }}
 <p class="muted">Platnost do: {{ .ExpiresAt }}</p>
+</div>
+
+<div id="claim-result" class="hidden">
+  <div class="qr">
+    <img id="qr-img" alt="WireGuard QR kód">
+    <p>Naskenuj v aplikaci WireGuard</p>
+  </div>
+  <a class="btn" id="download-link" href="#">⬇ Stáhnout konfiguraci</a>
+  <details class="muted"><summary>Zobrazit text konfigurace</summary><pre id="config-text"></pre></details>
+  <p class="muted">Odkaz byl použit a už nebude fungovat. Tuto stránku po importu zavřete – soukromý klíč existuje jen v ní.</p>
+</div>
 </div>
 </body>
 </html>`))
@@ -366,11 +392,8 @@ var claimPageTmpl = template.Must(template.New("claim").Parse(`<!DOCTYPE html>
 var claimResultTmpl = template.Must(template.New("claimResult").Parse(`<!DOCTYPE html>
 <html lang="cs">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+` + claimHead + `
 <title>WireGuard – {{ .PeerName }}</title>
-` + claimStyle + `
 </head>
 <body>
 <div class="card">

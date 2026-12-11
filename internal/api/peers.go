@@ -126,6 +126,9 @@ type addPeerRequest struct {
 	Name      string     `json:"name"`
 	Notes     string     `json:"notes"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// PublicKey ("bring your own key"): the client generated its key pair
+	// itself; the server stores only a preshared key.
+	PublicKey string `json:"public_key,omitempty"`
 }
 
 func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +156,19 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
+	keyOrigin := ""
+	if req.PublicKey != "" {
+		pub, err := wg.ParsePublicKey(req.PublicKey)
+		if err != nil {
+			jsonError(w, err, http.StatusBadRequest)
+			return
+		}
+		if pf, err := h.peers.Load(); err == nil && pf.PublicKeyInUse(pub, "") {
+			jsonError(w, store.ErrDuplicatePublicKey, http.StatusConflict)
+			return
+		}
+		kp.PublicKey, kp.PrivateKey, keyOrigin = pub, "", model.KeyOriginClient
+	}
 
 	peer := model.Peer{
 		ID:        uuid.New().String(),
@@ -162,6 +178,7 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: req.ExpiresAt,
 		CreatedAt: time.Now().UTC(),
 		Notes:     req.Notes,
+		KeyOrigin: keyOrigin,
 	}
 
 	if err := h.secrets.Set(peer.ID, &model.Secret{
@@ -376,6 +393,7 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 	err = h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
 		old = *p
 		p.PublicKey = kp.PublicKey
+		p.KeyOrigin = ""
 		return nil
 	})
 	if err != nil {

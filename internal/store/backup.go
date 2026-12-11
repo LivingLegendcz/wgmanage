@@ -11,8 +11,9 @@ import (
 
 // BackupFiles are the files included in a backup. tokens.yaml is deliberately
 // left out: claim links are short-lived credentials and do not belong in a
-// long-lived archive.
-var BackupFiles = []string{"peers.yaml", "peers-secrets.yaml"}
+// long-lived archive. audit.jsonl is included so that the hash chain can be
+// verified later (`wgmanage audit verify --file`).
+var BackupFiles = []string{"peers.yaml", "peers-secrets.yaml", "audit.jsonl"}
 
 // WriteBackup writes a ZIP archive of the data directory to w. Every write
 // error is reported, so a truncated archive is never presented as complete.

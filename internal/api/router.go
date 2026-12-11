@@ -8,8 +8,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/LivingLegendcz/wgmanage/internal/audit"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
+	"github.com/LivingLegendcz/wgmanage/internal/web"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
 )
 
@@ -23,6 +25,8 @@ type Options struct {
 	Tokens  *store.TokenStore
 	Mgr     wg.ManagerIface
 	Recon   *wg.Reconciler
+	// Audit receives every change made through the API. Nil disables auditing.
+	Audit *audit.Log
 
 	APIKey       string
 	AdminCIDRs   []string
@@ -62,15 +66,23 @@ func (s *Server) baseRouter() *chi.Mux {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
 	})
+	// Static assets of the claim pages (CSS, JS, QR library). Served on the
+	// public listener too; they contain nothing secret.
+	r.Handle("/assets/*", web.Assets())
 	return r
 }
 
 func (s *Server) mountClaim(r chi.Router) {
 	th := s.tokensHandler()
+	ch := &ClientKeysHandler{TokensHandler: th, recon: s.o.Recon}
+	claimAudit := func(action string) func(http.Handler) http.Handler {
+		return s.audited(auditSpec{action: action, actor: actorClaim})
+	}
 	r.With(GlobalRateLimit(600), RateLimit(20)).Route("/claim", func(r chi.Router) {
 		r.Get("/{token}", th.ClaimPage)
-		r.Post("/{token}", th.ClaimConfirm)
-		r.Get("/{token}/download", th.ClaimDownload)
+		r.With(claimAudit("claim.server_keys")).Post("/{token}", th.ClaimConfirm)
+		r.With(claimAudit("claim.download")).Get("/{token}/download", th.ClaimDownload)
+		r.With(claimAudit("claim.client_keys")).Post("/{token}/pubkey", ch.ClaimPublicKey)
 	})
 }
 
@@ -94,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	adminMiddleware := []func(http.Handler) http.Handler{
 		IPAllowlist(s.o.AdminCIDRs),
 		RateLimit(200),
+		s.auditAuthFailures,
 		BearerAuth(s.o.APIKey),
 	}
 
@@ -102,29 +115,41 @@ func (s *Server) Handler() http.Handler {
 	ph := NewPeersHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.Recon)
 	sh := NewSendHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.SMTP, s.o.Threema, s.o.PublicBaseURL, s.o.MasterSecret, s.o.TokenTTL)
 
+	a := func(action string, fields ...[]string) func(http.Handler) http.Handler {
+		spec := auditSpec{action: action}
+		if len(fields) > 0 {
+			spec.reqFields = fields[0]
+		}
+		if len(fields) > 1 {
+			spec.respFields = fields[1]
+		}
+		return s.audited(spec)
+	}
+
 	r.With(adminMiddleware...).Route("/api/v1", func(r chi.Router) {
 		r.Get("/interfaces", ih.List)
-		r.Post("/interfaces", ih.Add)
+		r.With(a("interface.create", []string{"name", "subnet", "listen_port", "endpoint", "dns"})).Post("/interfaces", ih.Add)
 		r.Get("/interfaces/{iface}", ih.Get)
 		r.Get("/interfaces/{iface}/status", ih.Status)
 
 		r.Get("/interfaces/{iface}/peers", ph.List)
-		r.Post("/interfaces/{iface}/peers", ph.Add)
+		r.With(a("peer.create", []string{"name", "expires_at", "public_key"}, []string{"id", "allowed_ips", "public_key"})).Post("/interfaces/{iface}/peers", ph.Add)
 		r.Get("/interfaces/{iface}/peers/{peer}", ph.Get)
-		r.Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
-		r.Delete("/interfaces/{iface}/peers/{peer}", ph.Delete)
-		r.Post("/interfaces/{iface}/peers/{peer}/enable", ph.Enable)
-		r.Post("/interfaces/{iface}/peers/{peer}/disable", ph.Disable)
-		r.Post("/interfaces/{iface}/peers/{peer}/rotate-keys", ph.RotateKeys)
-		r.Get("/interfaces/{iface}/peers/{peer}/config", ph.GetConfig)
+		r.With(a("peer.update", []string{"name", "enabled", "notes", "expires_at"})).Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
+		r.With(a("peer.delete")).Delete("/interfaces/{iface}/peers/{peer}", ph.Delete)
+		r.With(a("peer.enable")).Post("/interfaces/{iface}/peers/{peer}/enable", ph.Enable)
+		r.With(a("peer.disable")).Post("/interfaces/{iface}/peers/{peer}/disable", ph.Disable)
+		r.With(a("peer.rotate_keys", nil, []string{"public_key"})).Post("/interfaces/{iface}/peers/{peer}/rotate-keys", ph.RotateKeys)
+		r.With(a("peer.config_export")).Get("/interfaces/{iface}/peers/{peer}/config", ph.GetConfig)
 
-		r.Post("/interfaces/{iface}/peers/{peer}/send/email", sh.SendEmail)
-		r.Post("/interfaces/{iface}/peers/{peer}/send/threema", sh.SendThreema)
-		r.Post("/interfaces/{iface}/peers/{peer}/tokens", th.Create)
+		r.With(a("peer.send_email", []string{"to"})).Post("/interfaces/{iface}/peers/{peer}/send/email", sh.SendEmail)
+		r.With(a("peer.send_threema", []string{"threema_id"})).Post("/interfaces/{iface}/peers/{peer}/send/threema", sh.SendThreema)
+		r.With(a("token.create", []string{"ttl_hours"}, []string{"id", "expires_at"})).Post("/interfaces/{iface}/peers/{peer}/tokens", th.Create)
 		r.Get("/interfaces/{iface}/peers/{peer}/tokens", th.List)
-		r.Delete("/tokens/{id}", th.Revoke)
+		r.With(a("token.revoke")).Delete("/tokens/{id}", th.Revoke)
 
-		r.Get("/backup", backupHandler(s.o.Peers))
+		r.With(a("backup.export")).Get("/backup", backupHandler(s.o.Peers))
+		r.Get("/audit", auditList(s.o.Audit))
 	})
 
 	// Embedded web UI — served without auth (JS prompts for API key, only /api/v1/* requires auth)
@@ -160,15 +185,23 @@ func requestLogger(next http.Handler) http.Handler {
 	})
 }
 
+// contentSecurityPolicy allows only same-origin scripts and styles: no
+// inline <script>/<style>, no style="" or onclick="" attributes. data: and
+// blob: images are needed for the QR codes rendered in the page.
+const contentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; " +
+	"connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 		if r.TLS != nil {
 			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
 		next.ServeHTTP(w, r)
 	})
 }
