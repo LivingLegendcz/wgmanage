@@ -4,7 +4,7 @@ CMD      := ./cmd/wgmanage
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS  := -ldflags "-X main.version=$(VERSION) -s -w"
 
-.PHONY: build test lint vulncheck cover install uninstall clean
+.PHONY: build test lint vulncheck cover e2e e2e-vm install uninstall clean
 
 build:
 	mkdir -p $(BUILD_DIR)
@@ -25,6 +25,15 @@ vulncheck:
 cover:
 	go test -race -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
+
+# End-to-end test v jednorázovém QEMU virtuálu (hostitel se nemění)
+e2e-vm:
+	test/e2e/run-vm.sh
+
+# End-to-end test přímo na tomto stroji — MĚNÍ SYSTÉM (make install, wg0, netns);
+# jen pro testovací VM / CI runner
+e2e: build
+	sudo test/e2e/e2e.sh $(CURDIR)
 
 install: build
 	# Binary
