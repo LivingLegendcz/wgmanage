@@ -1,0 +1,182 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/LivingLegendcz/wgmanage/internal/model"
+	"github.com/LivingLegendcz/wgmanage/internal/store"
+	"github.com/LivingLegendcz/wgmanage/internal/wg"
+)
+
+// ClientPrivateKeyPlaceholder stands in for the private key in the config
+// returned to the claim page; the browser substitutes its own key locally.
+const ClientPrivateKeyPlaceholder = "__CLIENT_PRIVATE_KEY__"
+
+// ClientKeysHandler implements the "zero-knowledge" claim: the browser
+// generates the key pair, sends only the public key, and the server replaces
+// the peer's key with it. The server never sees the private key; it stores
+// only a fresh preshared key.
+type ClientKeysHandler struct {
+	*TokensHandler
+	recon *wg.Reconciler
+}
+
+type claimPubKeyRequest struct {
+	PublicKey string `json:"public_key"`
+}
+
+type claimPubKeyResponse struct {
+	PeerName string `json:"peer_name"`
+	FileName string `json:"file_name"`
+	// Config is the full client config with ClientPrivateKeyPlaceholder in
+	// place of the private key.
+	Config string `json:"config"`
+}
+
+func claimJSONError(w http.ResponseWriter, msg string, code int) {
+	setNoStore(w)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// statusRecorder lets us reuse validToken (which writes plain-text errors)
+// while answering the claim page's fetch() with JSON.
+type statusRecorder struct {
+	header http.Header
+	status int
+}
+
+func (s *statusRecorder) Header() http.Header         { return s.header }
+func (s *statusRecorder) Write(b []byte) (int, error) { return len(b), nil }
+func (s *statusRecorder) WriteHeader(code int)        { s.status = code }
+
+func claimStatusMessage(code int) string {
+	switch code {
+	case http.StatusGone:
+		return "Odkaz už byl použit nebo vypršel. Požádejte správce o nový."
+	case http.StatusForbidden:
+		return "Neplatný odkaz."
+	case http.StatusNotFound:
+		return "Přístup už neexistuje."
+	default:
+		return "Konfiguraci se nepodařilo vytvořit, zkuste to později."
+	}
+}
+
+// ClaimPublicKey (POST /claim/{token}/pubkey) burns the token, installs the
+// client's public key with a new preshared key and returns the config
+// template.
+func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Request) {
+	tok := chi.URLParam(r, "token")
+	rec := &statusRecorder{header: http.Header{}}
+	t, ok := h.validToken(rec, r, tok)
+	if !ok {
+		claimJSONError(w, claimStatusMessage(rec.status), rec.status)
+		return
+	}
+
+	var req claimPubKeyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		claimJSONError(w, "Neplatný požadavek.", http.StatusBadRequest)
+		return
+	}
+	pub, err := wg.ParsePublicKey(req.PublicKey)
+	if err != nil {
+		claimJSONError(w, "Neplatný veřejný klíč.", http.StatusBadRequest)
+		return
+	}
+
+	pf, err := h.peers.Load()
+	if err != nil {
+		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		return
+	}
+	iface := findPeerIface(pf, t.PeerID)
+	if iface == nil {
+		claimJSONError(w, claimStatusMessage(404), http.StatusNotFound)
+		return
+	}
+	if pf.PublicKeyInUse(pub, t.PeerID) {
+		claimJSONError(w, "Tento klíč už je použit, obnovte stránku a zkuste to znovu.", http.StatusConflict)
+		return
+	}
+	// Everything that can fail for server-side reasons is checked before the
+	// token is burned, so the user can retry with the same link.
+	serverPub, err := h.mgr.DevicePublicKey(iface.Name)
+	if err != nil || serverPub == "" {
+		serverPub = iface.ServerPublicKey
+	}
+	if serverPub == "" {
+		claimJSONError(w, claimStatusMessage(503), http.StatusServiceUnavailable)
+		return
+	}
+	psk, err := wg.GeneratePresharedKey()
+	if err != nil {
+		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		return
+	}
+	if _, ok, err := h.tokens.Claim(tok); err != nil || !ok {
+		code := http.StatusGone
+		if err != nil {
+			code = http.StatusInternalServerError
+		}
+		claimJSONError(w, claimStatusMessage(code), code)
+		return
+	}
+
+	newSecret := &model.Secret{PresharedKey: psk}
+	oldSecret, oldSecErr := h.secrets.Get(t.PeerID)
+	if err := h.secrets.Set(t.PeerID, newSecret); err != nil {
+		slog.Error("claim pubkey: store secret", "peer", t.PeerID, "err", err)
+		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		return
+	}
+	before, after, err := h.peers.ReplacePeerKey(iface.Name, t.PeerID, pub, model.KeyOriginClient)
+	if err != nil {
+		if oldSecErr == nil {
+			_ = h.secrets.Set(t.PeerID, oldSecret)
+		}
+		code := http.StatusInternalServerError
+		if errors.Is(err, store.ErrDuplicatePublicKey) {
+			code = http.StatusConflict
+		}
+		slog.Error("claim pubkey: update peer", "peer", t.PeerID, "err", err)
+		claimJSONError(w, claimStatusMessage(code), code)
+		return
+	}
+
+	// Swap the key in the kernel; the reconciler fixes anything that fails here.
+	if before.PublicKey != "" && before.PublicKey != pub {
+		if err := h.mgr.RemovePeer(iface.Name, before.PublicKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
+			slog.Warn("claim pubkey: remove old key from kernel", "peer", t.PeerID, "err", err)
+		}
+	}
+	if after.Enabled {
+		if err := h.mgr.AddPeer(iface.Name, wg.PeerConfig{PublicKey: pub, PresharedKey: psk, AllowedIP: after.AllowedIPs}); err != nil {
+			slog.Warn("claim pubkey: add to kernel (will sync on reconcile)", "peer", t.PeerID, "err", err)
+		}
+	}
+	if h.recon != nil {
+		if err := h.recon.SyncConf(iface.Name); err != nil {
+			slog.Warn("claim pubkey: sync server conf", "iface", iface.Name, "err", err)
+		}
+	}
+
+	conf, err := wg.RenderClientConf(iface, &after, &model.Secret{PrivateKey: ClientPrivateKeyPlaceholder, PresharedKey: psk}, serverPub)
+	if err != nil {
+		slog.Error("claim pubkey: render config", "peer", t.PeerID, "err", err)
+		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		return
+	}
+	setNoStore(w)
+	jsonOK(w, claimPubKeyResponse{
+		PeerName: after.Name,
+		FileName: wg.ConfFileName(iface.Name, after.Name),
+		Config:   conf,
+	})
+}

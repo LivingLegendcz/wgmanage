@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/LivingLegendcz/wgmanage/internal/api"
+	"github.com/LivingLegendcz/wgmanage/internal/audit"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/notify"
@@ -31,7 +32,7 @@ func main() {
 		SilenceUsage: true,
 	}
 	root.PersistentFlags().StringVarP(&cfgPath, "config", "c", "/etc/wgmanage/config.toml", "Cesta ke konfiguračnímu souboru")
-	root.AddCommand(serveCmd(), peerCmd(), tokenCmd(), qrCmd(), sendCmd(), backupCmd(), apikeyCmd(), importCmd())
+	root.AddCommand(serveCmd(), peerCmd(), tokenCmd(), qrCmd(), sendCmd(), backupCmd(), apikeyCmd(), importCmd(), auditCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -46,6 +47,8 @@ type deps struct {
 	tokens  *store.TokenStore
 	mgr     wg.ManagerIface
 	recon   *wg.Reconciler
+
+	auditLog *audit.Log
 }
 
 func loadDeps() (*deps, error) {
@@ -62,6 +65,10 @@ func loadDeps() (*deps, error) {
 		tokens: store.NewTokenStore(cfg.Server.DataDir),
 	}
 	d.secrets, err = store.NewSecretStore(cfg.Server.DataDir, cfg.Server.MasterSecret)
+	if err != nil {
+		return nil, err
+	}
+	d.auditLog, err = audit.New(cfg.Server.DataDir, cfg.Server.MasterSecret)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +156,7 @@ func serveCmd() *cobra.Command {
 			}
 			srv := api.NewServer(api.Options{
 				Peers: d.peers, Secrets: d.secrets, Tokens: d.tokens, Mgr: d.mgr, Recon: d.recon,
+				Audit:         d.auditLog,
 				APIKey:        cfg.Auth.APIKey,
 				AdminCIDRs:    cfg.Auth.AllowedAdminCIDRs,
 				MasterSecret:  cfg.Server.MasterSecret,
@@ -288,6 +296,7 @@ func peerCmd() *cobra.Command {
 			if err := d.recon.SyncConf(iface); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ Zápis %s.conf selhal: %v\n", iface, err)
 			}
+			d.audit("peer.create", iface, peer.ID, peer.Name, map[string]any{"allowed_ips": peer.AllowedIPs, "public_key": peer.PublicKey})
 			fmt.Printf("✓ Peer přidán\n  ID:         %s\n  Jméno:      %s\n  IP:         %s\n  Public key: %s\n",
 				peer.ID, peer.Name, peer.AllowedIPs, peer.PublicKey)
 			return nil
@@ -329,6 +338,7 @@ func peerToggleCmd(name string, enable bool) *cobra.Command {
 			if err := d.recon.Reconcile(); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ reconcile: %v\n", err)
 			}
+			d.audit("peer."+name, iface, peerID, "", nil)
 			fmt.Printf("✓ Peer %s %s\n", peerID, map[bool]string{true: "povolen", false: "zakázán"}[enable])
 			return nil
 		},
@@ -377,6 +387,7 @@ func peerDeleteCmd() *cobra.Command {
 			if err := d.recon.SyncConf(iface); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ zápis %s.conf: %v\n", iface, err)
 			}
+			d.audit("peer.delete", iface, peerID, peer.Name, nil)
 			fmt.Printf("✓ Peer %s smazán\n", peerID)
 			return nil
 		},
@@ -420,6 +431,14 @@ func peerPatchCmd() *cobra.Command {
 			}); err != nil {
 				return err
 			}
+			details := map[string]any{}
+			if name != "" {
+				details["name"] = name
+			}
+			if cmd.Flags().Changed("notes") {
+				details["notes"] = notes
+			}
+			d.audit("peer.update", iface, peerID, "", details)
 			// The peer name appears as a comment in the server config.
 			if err := d.recon.SyncConf(iface); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ zápis %s.conf: %v\n", iface, err)
@@ -476,6 +495,7 @@ func tokenCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			d.audit("token.create", "", peerID, "", map[string]any{"id": t.ID, "expires_at": t.ExpiresAt})
 			fmt.Printf("✓ %s/claim/%s\n  Platnost: %s\n", base, tok, t.ExpiresAt.Local().Format("02.01.2006 15:04"))
 			return nil
 		},
@@ -503,10 +523,11 @@ func qrCmd() *cobra.Command {
 				return err
 			}
 			defer d.mgr.Close()
-			conf, _, err := clientConf(d, iface, peerID)
+			conf, peerName, err := clientConf(d, iface, peerID)
 			if err != nil {
 				return err
 			}
+			d.audit("peer.config_export", iface, peerID, peerName, map[string]any{"via": "qr"})
 			return notify.PrintQRTerminal(conf)
 		},
 	}
@@ -567,6 +588,7 @@ func sendCmd() *cobra.Command {
 			if err := en.Send(context.Background(), msg); err != nil {
 				return err
 			}
+			d.audit("peer.send_email", iface, peerID, peerName, map[string]any{"to": to, "token_id": t.ID})
 			fmt.Printf("✓ Email odeslán na %s\n", to)
 			return nil
 		},
