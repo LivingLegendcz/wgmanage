@@ -319,3 +319,28 @@ func FuzzRenderClientConf(f *testing.F) {
 		}
 	})
 }
+
+func TestSetupServerConfRefusesForeignServerKey(t *testing.T) {
+	secrets, dir := newSecrets(t)
+	cfgDir := filepath.Join(dir, "etc")
+	os.MkdirAll(cfgDir, 0700)
+	own, foreign := mustKP(t), mustKP(t)
+	confPath := filepath.Join(cfgDir, "wg1.conf")
+	existing := "[Interface]\nPrivateKey = " + foreign.PrivateKey + "\nListenPort = 51821\nAddress = 10.20.0.1/24\n"
+	os.WriteFile(confPath, []byte(existing), 0600)
+	iface := &model.Interface{Name: "wg1", Subnet: "10.20.0.0/24", ListenPort: 51821, ServerPublicKey: own.PublicKey}
+	o := SetupOptions{ConfigDir: cfgDir, DataDir: dir}
+
+	if _, err := SetupServerConf(o, "wg1", iface, secrets); !errors.Is(err, ErrServerKeyMismatch) {
+		t.Fatalf("want ErrServerKeyMismatch, got %v", err)
+	}
+	if b, _ := os.ReadFile(confPath); string(b) != existing {
+		t.Error("a config with a foreign key must not be modified")
+	}
+
+	// The matching key is converted as before.
+	iface.ServerPublicKey = foreign.PublicKey
+	if res, err := SetupServerConf(o, "wg1", iface, secrets); err != nil || !res.Changed {
+		t.Fatalf("matching key: %+v %v", res, err)
+	}
+}

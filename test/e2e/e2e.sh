@@ -101,7 +101,7 @@ ip link add e2e-probe type wireguard 2>/dev/null && ip link del e2e-probe || die
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] || die "chybí systemd"
 cleanup_net
 systemctl stop wgmanage wg-quick@wg0 2>/dev/null || true
-rm -rf /etc/wgmanage /var/lib/wgmanage /etc/wireguard/wg0.conf*
+rm -rf /etc/wgmanage /var/lib/wgmanage /etc/wireguard/wg0.conf* /etc/wireguard/wg1.conf*
 ip link del e2ebr 2>/dev/null || true
 ip link add e2ebr type bridge && ip addr add "$SERVER_PUB/24" dev e2ebr && ip link set e2ebr up
 ok "bridge e2ebr ($SERVER_PUB) připraven"
@@ -255,6 +255,15 @@ check "token není v tokens.yaml v čitelné podobě" bash -c "! grep -qF '$(bas
 check "token není v logu" bash -c "! journalctl -u wgmanage --no-pager --since @$T0 | grep -qF '$(basename "$URL")'"
 check "API klíč není v logu" bash -c "! journalctl -u wgmanage --no-pager --since @$T0 | grep -qF '$API_KEY'"
 check "neúspěšné přihlášení je v logu s IP" bash -c "curl -sk -H 'Authorization: Bearer spatny' $API/api/v1/interfaces >/dev/null; sleep 1; journalctl -u wgmanage --no-pager --since @$T0 | grep -i 'auth' | grep -q 127.0.0.1"
+
+step "Nový interface přes API, když už /etc/wireguard/wg1.conf existuje"
+printf '[Interface]\nPrivateKey = %s\nListenPort = 51821\nAddress = 10.20.0.1/24\n' "$(wg genkey)" >/etc/wireguard/wg1.conf
+chmod 600 /etc/wireguard/wg1.conf
+cp /etc/wireguard/wg1.conf /tmp/e2e-wg1.orig
+api POST /api/v1/interfaces '{"name":"wg1","subnet":"10.20.0.0/24","listen_port":51821,"endpoint":"192.0.2.1:51821"}' >/dev/null 2>&1 || true
+check "interface setup odmítne cizí klíč serveru" bash -c '! wgmanage interface setup -i wg1'
+check "wg1.conf zůstal beze změny" cmp -s /etc/wireguard/wg1.conf /tmp/e2e-wg1.orig
+rm -f /etc/wireguard/wg1.conf /tmp/e2e-wg1.orig
 
 step "Audit log"
 if wgmanage audit --help >/dev/null 2>&1; then
