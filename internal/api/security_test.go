@@ -238,7 +238,7 @@ func TestAddInterfaceRejectsInjection(t *testing.T) {
 			t.Errorf("%s: want 400, got %d %s", name, resp.StatusCode, b)
 		}
 	}
-	resp, b := e.do(t, "POST", "/api/v1/interfaces", `{"name":"wg1","subnet":"10.20.0.0/24","endpoint":"203.0.113.1:51820","dns":"1.1.1.1, 9.9.9.9"}`)
+	resp, b := e.do(t, "POST", "/api/v1/interfaces", `{"name":"wg1","subnet":"10.20.0.0/24","listen_port":51821,"endpoint":"203.0.113.1:51820","dns":"1.1.1.1, 9.9.9.9"}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("valid interface: %d %s", resp.StatusCode, b)
 	}

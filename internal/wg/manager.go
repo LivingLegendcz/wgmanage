@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -30,8 +31,19 @@ func (m *Manager) Close() error {
 
 type PeerConfig struct {
 	PublicKey    string
-	PresharedKey string
+	PresharedKey string // empty = remove any PSK from the kernel peer
 	AllowedIP    string // e.g. "10.10.0.5/32" or a comma separated list
+	Endpoint     string // optional host:port (site-to-site peers)
+	Keepalive    int    // seconds; 0 = DefaultKeepalive
+}
+
+// PeerConfigFor builds the kernel configuration of a declared peer.
+func PeerConfigFor(p *model.Peer, sec *model.Secret) PeerConfig {
+	pc := PeerConfig{PublicKey: p.PublicKey, AllowedIP: p.AllowedIPs, Endpoint: p.Endpoint, Keepalive: peerKeepalive(p)}
+	if sec != nil {
+		pc.PresharedKey = sec.PresharedKey
+	}
+	return pc
 }
 
 func (m *Manager) AddPeer(iface string, pc PeerConfig) error {
@@ -43,10 +55,15 @@ func (m *Manager) AddPeer(iface string, pc PeerConfig) error {
 		return fmt.Errorf("parse public key: %w", err)
 	}
 
+	keepalive := pc.Keepalive
+	if keepalive <= 0 {
+		keepalive = DefaultKeepalive
+	}
 	cfg := wgtypes.PeerConfig{
 		PublicKey:                   pub,
 		ReplaceAllowedIPs:           true,
-		PersistentKeepaliveInterval: durationPtr(25 * time.Second),
+		PersistentKeepaliveInterval: durationPtr(time.Duration(keepalive) * time.Second),
+		PresharedKey:                &wgtypes.Key{}, // zero key removes a PSK
 	}
 
 	if pc.PresharedKey != "" {
@@ -55,6 +72,13 @@ func (m *Manager) AddPeer(iface string, pc PeerConfig) error {
 			return fmt.Errorf("parse preshared key: %w", err)
 		}
 		cfg.PresharedKey = &psk
+	}
+	if pc.Endpoint != "" {
+		ep, err := net.ResolveUDPAddr("udp", pc.Endpoint)
+		if err != nil {
+			return fmt.Errorf("resolve endpoint %s: %w", pc.Endpoint, err)
+		}
+		cfg.Endpoint = ep
 	}
 
 	for _, part := range strings.Split(pc.AllowedIP, ",") {
@@ -86,6 +110,13 @@ type PeerStats struct {
 	LastHandshake time.Time
 	RxBytes       int64
 	TxBytes       int64
+
+	// Kernel configuration, used by the reconciler to detect drift.
+	// Not part of the API output.
+	AllowedIPs   []string      `json:"-"`
+	PresharedKey string        `json:"-"`
+	Keepalive    time.Duration `json:"-"`
+	Endpoint     string        `json:"-"`
 }
 
 func (m *Manager) Stats(iface string) ([]PeerStats, error) {
@@ -103,6 +134,16 @@ func (m *Manager) Stats(iface string) ([]PeerStats, error) {
 			LastHandshake: p.LastHandshakeTime,
 			RxBytes:       p.ReceiveBytes,
 			TxBytes:       p.TransmitBytes,
+			Keepalive:     p.PersistentKeepaliveInterval,
+		}
+		if !isZeroKey(p.PresharedKey) {
+			out[i].PresharedKey = p.PresharedKey.String()
+		}
+		if p.Endpoint != nil {
+			out[i].Endpoint = p.Endpoint.String()
+		}
+		for _, n := range p.AllowedIPs {
+			out[i].AllowedIPs = append(out[i].AllowedIPs, n.String())
 		}
 	}
 	return out, nil

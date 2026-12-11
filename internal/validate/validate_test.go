@@ -1,6 +1,9 @@
 package validate
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestInterfaceName(t *testing.T) {
 	for _, ok := range []string{"wg0", "wg-office", "a.b_c=d+e"} {
@@ -52,4 +55,61 @@ func TestSanitizePeerName(t *testing.T) {
 	if got := SanitizePeerName("", "fb"); got != "fb" {
 		t.Errorf("got %q", got)
 	}
+}
+
+// Regression: netip.ParseAddr accepts an IPv6 zone with arbitrary characters,
+// which let `PostUp = …` slip into client configs via DNS or Endpoint.
+func TestIPv6ZoneRejected(t *testing.T) {
+	for _, bad := range []string{"fe80::1%x\nPostUp = touch /tmp/pwned", "fe80::1%eth0", "1.1.1.1, fe80::1%x"} {
+		if DNS(bad) == nil {
+			t.Errorf("dns %q accepted", bad)
+		}
+	}
+	for _, bad := range []string{"[fe80::1%x\nPostUp = touch /tmp/pwned]:51820", "[fe80::1%eth0]:51820"} {
+		if Endpoint(bad) == nil {
+			t.Errorf("endpoint %q accepted", bad)
+		}
+	}
+}
+
+// wg-quick accepts search domains in DNS (imported configs use them).
+func TestDNSSearchDomain(t *testing.T) {
+	for _, ok := range []string{"10.0.0.1, corp.lan", "10.0.0.1,corp.lan,example.com", "2001:db8::53, lan"} {
+		if err := DNS(ok); err != nil {
+			t.Errorf("dns %q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"corp.lan", "10.0.0.1, -bad", "10.0.0.1, a b", "10.0.0.1, x#y"} {
+		if DNS(bad) == nil {
+			t.Errorf("dns %q accepted", bad)
+		}
+	}
+}
+
+func TestConfValue(t *testing.T) {
+	for _, bad := range []string{"a\nb", "a\rb", "a\x00b", "a b", "a#b", "a[b", "a%ib", "a\tb"} {
+		if ConfValue("f", bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if err := ConfValue("f", "10.0.0.1/32, 192.168.0.0/24"); err != nil {
+		t.Error(err)
+	}
+}
+
+func FuzzDNSEndpointNoInjection(f *testing.F) {
+	for _, s := range []string{"1.1.1.1", "fe80::1%x\nPostUp=x", "10.0.0.1, corp.lan", "[::1]:1", "vpn.example.com:51820"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if DNS(s) == nil && ConfValue("dns", s) != nil {
+			t.Fatalf("DNS accepted a value that cannot be written to a config: %q", s)
+		}
+		if Endpoint(s) == nil {
+			stripped := strings.NewReplacer("[", "", "]", "").Replace(s)
+			if ConfValue("endpoint", stripped) != nil {
+				t.Fatalf("Endpoint accepted a value that cannot be written to a config: %q", s)
+			}
+		}
+	})
 }

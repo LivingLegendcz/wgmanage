@@ -1,15 +1,12 @@
 package store
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
 
-	"github.com/gofrs/flock"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"gopkg.in/yaml.v3"
 )
@@ -59,7 +56,7 @@ func (s *PeerStore) AddPeerAutoIP(ifaceName string, p model.Peer) (string, error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return "", fmt.Errorf("lock peers.yaml: %w", err)
 	}
@@ -74,12 +71,7 @@ func (s *PeerStore) AddPeerAutoIP(ifaceName string, p model.Peer) (string, error
 		return "", fmt.Errorf("interface %s not found", ifaceName)
 	}
 
-	var usedIPs []string
-	for _, existing := range iface.Peers {
-		usedIPs = append(usedIPs, existing.PrimaryIP())
-	}
-
-	nextIP, err := nextFreeIP(iface.Subnet, usedIPs)
+	nextIP, err := NextFreeIP(iface)
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +86,7 @@ func (s *PeerStore) AddPeer(ifaceName string, iface *model.Interface, p model.Pe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock peers.yaml: %w", err)
 	}
@@ -115,7 +107,7 @@ func (s *PeerStore) UpdatePeer(ifaceName, peerID string, fn func(*model.Peer) er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock peers.yaml: %w", err)
 	}
@@ -144,7 +136,7 @@ func (s *PeerStore) DeletePeer(ifaceName, peerID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock peers.yaml: %w", err)
 	}
@@ -172,7 +164,7 @@ func (s *PeerStore) UpdateInterfaceEndpoint(name, endpoint string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock peers.yaml: %w", err)
 	}
@@ -194,7 +186,7 @@ func (s *PeerStore) AddInterface(name string, iface model.Interface) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock peers.yaml: %w", err)
 	}
@@ -211,30 +203,41 @@ func (s *PeerStore) AddInterface(name string, iface model.Interface) error {
 	return atomicWriteFile(s.path, pf, 0644)
 }
 
-// nextFreeIP finds the next unallocated host address in subnet.
-// It skips .0 (network), .1 (server), and any address already in used.
-func nextFreeIP(subnet string, used []string) (string, error) {
-	prefix, err := netip.ParsePrefix(subnet)
+// NextFreeIP finds the next unallocated host address in the interface
+// subnet. Reserved: the network address, the IPv4 broadcast address, the
+// first host (default server address), the server's own Address (e.g. .254
+// from an imported config) and every address any peer already routes.
+func NextFreeIP(iface *model.Interface) (string, error) {
+	prefix, err := netip.ParsePrefix(iface.Subnet)
 	if err != nil {
-		return "", fmt.Errorf("parse subnet %s: %w", subnet, err)
+		return "", fmt.Errorf("parse subnet %s: %w", iface.Subnet, err)
 	}
 	prefix = prefix.Masked()
-	usedSet := make(map[netip.Addr]bool, len(used))
-	for _, u := range used {
-		if a, err := netip.ParseAddr(u); err == nil {
-			usedSet[a.Unmap()] = true
+	used := map[netip.Addr]bool{prefix.Addr(): true}
+	first := prefix.Addr().Next()
+	used[first] = true
+	if sa, err := netip.ParsePrefix(iface.Address); err == nil {
+		used[sa.Addr().Unmap()] = true
+	}
+	for _, p := range iface.Peers {
+		for _, pr := range p.AllowedPrefixes() {
+			used[pr.Addr().Unmap()] = true
 		}
 	}
-	serverIP := prefix.Addr().Next()
-	usedSet[serverIP] = true
-	addr := serverIP.Next() // start at .2
-	for prefix.Contains(addr) {
-		if !addr.IsLoopback() && !usedSet[addr] {
-			return addr.String() + "/32", nil
-		}
-		addr = addr.Next()
+	hostBits := "/32"
+	if prefix.Addr().Is6() {
+		hostBits = "/128"
 	}
-	return "", fmt.Errorf("no free addresses in %s", subnet)
+	for addr := first.Next(); prefix.Contains(addr); addr = addr.Next() {
+		if used[addr] {
+			continue
+		}
+		if addr.Is4() && !prefix.Contains(addr.Next()) {
+			break // IPv4 broadcast address
+		}
+		return addr.String() + hostBits, nil
+	}
+	return "", fmt.Errorf("no free addresses in %s", iface.Subnet)
 }
 
 // SaveBatch loads the peers file, calls fn with a pointer to it, and saves atomically
@@ -243,7 +246,7 @@ func (s *PeerStore) SaveBatch(fn func(*PeersFile) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock peers.yaml: %w", err)
 	}
@@ -255,28 +258,6 @@ func (s *PeerStore) SaveBatch(fn func(*PeersFile) bool) error {
 	}
 	if fn(pf) {
 		return atomicWriteFile(s.path, pf, 0644)
-	}
-	return nil
-}
-
-// atomicWriteFile marshals v to YAML and writes atomically via tmp+rename.
-// Random suffix prevents collisions if multiple processes write concurrently.
-func atomicWriteFile(path string, v any, perm os.FileMode) error {
-	data, err := yaml.Marshal(v)
-	if err != nil {
-		return fmt.Errorf("marshal yaml: %w", err)
-	}
-	suffix := make([]byte, 8)
-	if _, err := rand.Read(suffix); err != nil {
-		return fmt.Errorf("rand suffix: %w", err)
-	}
-	tmp := path + "." + hex.EncodeToString(suffix) + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return fmt.Errorf("write tmp: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("rename tmp→%s: %w", path, err)
 	}
 	return nil
 }

@@ -103,11 +103,25 @@ func Endpoint(s string) error {
 	if err := Port(portStr); err != nil {
 		return fmt.Errorf("endpoint: %w", err)
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
+	if err := IPOrHostname(host); err != nil {
+		return fmt.Errorf("endpoint: %w", err)
+	}
+	return nil
+}
+
+// IPOrHostname accepts an IP address without an IPv6 zone, or an RFC 1123
+// hostname. netip.ParseAddr accepts a zone with arbitrary characters
+// ("fe80::1%x\nPostUp = …"), so zones are rejected explicitly: they make no
+// sense in a WireGuard endpoint or DNS server anyway.
+func IPOrHostname(host string) error {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Zone() != "" {
+			return fmt.Errorf("IPv6 zone (%%…) is not allowed in %q", host)
+		}
 		return nil
 	}
-	if len(host) > 253 || !hostnameRe.MatchString(host) {
-		return fmt.Errorf("endpoint host %q is not a valid hostname or IP address", host)
+	if strings.Contains(host, "%") || len(host) > 253 || !hostnameRe.MatchString(host) {
+		return fmt.Errorf("%q is not a valid hostname or IP address", host)
 	}
 	return nil
 }
@@ -121,27 +135,46 @@ func Port(s string) error {
 	return nil
 }
 
-// DNS validates a comma separated list of DNS server IP addresses.
+// DNS validates the wg-quick DNS value: a comma separated list of DNS server
+// IP addresses and, optionally, search domains (`10.0.0.1, corp.lan`), as
+// wg-quick accepts both. At least one entry must be an IP address.
 // Empty string is allowed (no DNS line in the client config).
 func DNS(s string) error {
+	if err := ConfValue("dns", s); err != nil {
+		return err
+	}
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
+	hasIP := false
 	for _, part := range strings.Split(s, ",") {
 		part = strings.TrimSpace(part)
-		if _, err := netip.ParseAddr(part); err != nil {
-			return fmt.Errorf("dns must be a comma separated list of IP addresses, got %q", part)
+		if err := IPOrHostname(part); err != nil {
+			return fmt.Errorf("dns must be a comma separated list of IP addresses and search domains: %w", err)
 		}
+		if _, err := netip.ParseAddr(part); err == nil {
+			hasIP = true
+		}
+	}
+	if !hasIP {
+		return fmt.Errorf("dns must contain at least one DNS server IP address")
 	}
 	return nil
 }
 
 // ConfValue rejects characters that would let a value escape its line in a
-// wg-quick INI file: CR/LF start a new key, '#' starts a comment, '[' a section.
-// Used as a last line of defence when rendering config templates.
+// wg-quick INI file: any control character (CR/LF start a new key), '#'
+// starts a comment, '[' a section and '%' is expanded by wg-quick hooks.
+// Applied to EVERY value written into a config file, as the last line of
+// defence independent of the type-specific validators above.
 func ConfValue(field, v string) error {
-	if strings.ContainsAny(v, "\r\n#[]") {
-		return fmt.Errorf("%s contains forbidden characters (newline, '#', '[' or ']')", field)
+	if strings.ContainsAny(v, "#[]%") {
+		return fmt.Errorf("%s contains forbidden characters ('#', '[', ']' or '%%')", field)
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return fmt.Errorf("%s contains a control character", field)
+		}
 	}
 	return nil
 }

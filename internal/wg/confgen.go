@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -24,7 +26,14 @@ var (
 	ErrNoPrivateKey = errors.New("private key for this peer is not available (imported peer)")
 	// ErrNoServerKey is returned when the server public key is unknown.
 	ErrNoServerKey = errors.New("server public key unavailable")
+	// ErrSecretsUnavailable means peers-secrets.yaml could not be read or
+	// decrypted (permissions, wrong master_secret). Never treat it as "no key".
+	ErrSecretsUnavailable = errors.New("secrets unavailable")
 )
+
+// DefaultKeepalive is the PersistentKeepalive the server uses for peers that
+// do not declare their own.
+const DefaultKeepalive = 25
 
 var clientTmpl = template.Must(template.New("client").Parse(`[Interface]
 PrivateKey = {{ .PrivateKey }}
@@ -39,25 +48,6 @@ AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 25
 `))
 
-// newInterfaceTmpl is used only when no server config exists yet. An existing
-// [Interface] section (with the admin's own PostUp, MTU, Address, …) is kept
-// verbatim; see SyncServerConf.
-var newInterfaceTmpl = template.Must(template.New("iface").Parse(`[Interface]
-PrivateKey = {{ .ServerPrivateKey }}
-Address = {{ .ServerIP }}/{{ .PrefixLen }}
-ListenPort = {{ .ListenPort }}
-{{ if .NATInterface }}PostUp = iptables -A FORWARD -i %i -j ACCEPT; iptables -A FORWARD -o %i -j ACCEPT; iptables -t nat -A POSTROUTING -o {{ .NATInterface }} -j MASQUERADE
-PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT; iptables -t nat -D POSTROUTING -o {{ .NATInterface }} -j MASQUERADE
-{{ end }}`))
-
-var peerSectionTmpl = template.Must(template.New("peers").Parse(`{{ range . }}
-# {{ .Comment }}
-[Peer]
-PublicKey = {{ .PublicKey }}
-{{ if .PresharedKey }}PresharedKey = {{ .PresharedKey }}
-{{ end }}AllowedIPs = {{ .AllowedIPs }}
-{{ end }}`))
-
 type clientData struct {
 	PrivateKey      string
 	AllowedIPs      string
@@ -67,23 +57,10 @@ type clientData struct {
 	Endpoint        string
 }
 
-type serverPeerData struct {
-	Comment      string
-	PublicKey    string
-	PresharedKey string
-	AllowedIPs   string
-}
-
-type newInterfaceData struct {
-	ServerPrivateKey string
-	ServerIP         string
-	PrefixLen        int
-	ListenPort       int
-	NATInterface     string
-}
-
-// RenderClientConf renders a wg-quick client config. All values are checked
-// for characters that could inject extra lines (e.g. `PostUp = …`).
+// RenderClientConf renders a wg-quick client config. Every value is checked
+// with validate.ConfValue right before rendering, independent of where it
+// came from, so that nothing can add an extra line (e.g. `PostUp = …`, which
+// wg-quick runs as root on the client).
 func RenderClientConf(iface *model.Interface, peer *model.Peer, sec *model.Secret, serverPubKey string) (string, error) {
 	if sec == nil || sec.PrivateKey == "" {
 		return "", ErrNoPrivateKey
@@ -96,15 +73,17 @@ func RenderClientConf(iface *model.Interface, peer *model.Peer, sec *model.Secre
 	}
 	d := clientData{
 		PrivateKey:      sec.PrivateKey,
-		AllowedIPs:      peer.PrimaryAddr(),
-		DNS:             iface.DNS,
+		AllowedIPs:      peer.PrimaryAddrIn(iface.Subnet),
+		DNS:             strings.TrimSpace(iface.DNS),
 		ServerPublicKey: serverPubKey,
 		PresharedKey:    sec.PresharedKey,
 		Endpoint:        iface.Endpoint,
 	}
 	for field, v := range map[string]string{
 		"private key": d.PrivateKey, "address": d.AllowedIPs, "server public key": d.ServerPublicKey,
-		"preshared key": d.PresharedKey,
+		"preshared key": d.PresharedKey, "dns": d.DNS,
+		// IPv6 endpoints are written as [addr]:port; the brackets are fine here.
+		"endpoint": strings.NewReplacer("[", "", "]", "").Replace(d.Endpoint),
 	} {
 		if err := validate.ConfValue(field, v); err != nil {
 			return "", err
@@ -136,7 +115,12 @@ func ClientConfig(iface *model.Interface, peerID string, secrets *store.SecretSt
 		return "", nil, ErrPeerNotFound
 	}
 	sec, err := secrets.Get(peerID)
-	if err != nil || sec.PrivateKey == "" {
+	switch {
+	case errors.Is(err, store.ErrSecretNotFound):
+		return "", peer, ErrNoPrivateKey
+	case err != nil:
+		return "", peer, fmt.Errorf("%w: %v", ErrSecretsUnavailable, err)
+	case sec.PrivateKey == "":
 		return "", peer, ErrNoPrivateKey
 	}
 	serverPubKey, err := mgr.DevicePublicKey(iface.Name)
@@ -155,133 +139,401 @@ func ConfFileName(ifaceName, peerName string) string {
 	return ifaceName + "-" + validate.SanitizePeerName(peerName, "peer") + ".conf"
 }
 
-// SyncServerConf writes <configDir>/<ifaceName>.conf.
+// ── server side ────────────────────────────────────────────────────────────
 //
-// If the file already exists, everything up to the first [Peer] section (the
-// admin's [Interface] with its own Address, MTU, PostUp, …) is preserved
-// verbatim and only the [Peer] sections are regenerated. A new file gets a
-// minimal [Interface]; NAT rules are only added when natIface is configured.
-func SyncServerConf(configDir, ifaceName string, iface *model.Interface, secrets *store.SecretStore, natIface string) error {
+// The service never writes a file that root executes. It only writes
+// <data_dir>/<iface>.peers in the `wg setconf` format, which has no hooks
+// (PostUp etc. do not exist there). The root-owned /etc/wireguard/<iface>.conf
+// loads it with `PostUp = wg addconf %i <data_dir>/<iface>.peers`; that file
+// is written once by `wgmanage interface setup` running as root.
+
+// PeersFilePath returns the path of the peer-only file for an interface.
+func PeersFilePath(dataDir, ifaceName string) string {
+	return filepath.Join(dataDir, ifaceName+".peers")
+}
+
+var safePathRe = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
+
+// AddconfLine returns the PostUp line that loads the peers file.
+func AddconfLine(peersPath string) (string, error) {
+	if !safePathRe.MatchString(peersPath) || strings.Contains(peersPath, "..") {
+		return "", fmt.Errorf("peers file path %q must be absolute and contain only A-Z a-z 0-9 _ . / -", peersPath)
+	}
+	return "PostUp = wg addconf %i " + peersPath, nil
+}
+
+// peerKeepalive returns the server-side keepalive for a peer.
+func peerKeepalive(p *model.Peer) int {
+	if p.PersistentKeepalive > 0 {
+		return p.PersistentKeepalive
+	}
+	return DefaultKeepalive
+}
+
+// peerSecret returns the peer's secret. A missing secret is fine (peer
+// imported without keys); any other error is returned, so that a config is
+// never written without the PresharedKey just because secrets could not be
+// read.
+func peerSecret(secrets *store.SecretStore, id string) (*model.Secret, error) {
+	sec, err := secrets.Get(id)
+	if errors.Is(err, store.ErrSecretNotFound) {
+		return &model.Secret{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSecretsUnavailable, err)
+	}
+	return sec, nil
+}
+
+// RenderPeersFile renders the `wg setconf`/`wg addconf` file with every
+// active (enabled and not expired) peer.
+func RenderPeersFile(iface *model.Interface, secrets *store.SecretStore, now time.Time) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteString("# Generated by wgmanage — do not edit, changes are overwritten.\n")
+	buf.WriteString("# Format: wg setconf/addconf (no hooks). Loaded by wg-quick with wg addconf.\n")
+	for i := range iface.Peers {
+		p := &iface.Peers[i]
+		if !p.Active(now) {
+			continue
+		}
+		sec, err := peerSecret(secrets, p.ID)
+		if err != nil {
+			return nil, fmt.Errorf("peer %s: %w", p.ID, err)
+		}
+		comment := p.Name
+		if validate.PeerName(comment) != nil {
+			comment = "peer " + p.ID
+		}
+		kv := [][2]string{{"PublicKey", p.PublicKey}}
+		if sec.PresharedKey != "" {
+			kv = append(kv, [2]string{"PresharedKey", sec.PresharedKey})
+		}
+		kv = append(kv, [2]string{"AllowedIPs", p.AllowedIPs})
+		if p.Endpoint != "" {
+			if err := validate.Endpoint(p.Endpoint); err != nil {
+				return nil, fmt.Errorf("peer %s: %w", p.ID, err)
+			}
+			kv = append(kv, [2]string{"Endpoint", p.Endpoint})
+		}
+		kv = append(kv, [2]string{"PersistentKeepalive", strconv.Itoa(peerKeepalive(p))})
+
+		if err := validate.ConfValue("comment", comment); err != nil {
+			return nil, fmt.Errorf("peer %s: %w", p.ID, err)
+		}
+		fmt.Fprintf(&buf, "\n# %s\n[Peer]\n", comment)
+		for _, e := range kv {
+			v := e[1]
+			if e[0] == "Endpoint" {
+				v = strings.NewReplacer("[", "", "]", "").Replace(v)
+			}
+			if err := validate.ConfValue(e[0], v); err != nil {
+				return nil, fmt.Errorf("peer %s: %w", p.ID, err)
+			}
+			fmt.Fprintf(&buf, "%s = %s\n", e[0], e[1])
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+// SyncPeersFile writes <dataDir>/<ifaceName>.peers atomically (mode 0600:
+// it contains preshared keys).
+func SyncPeersFile(dataDir, ifaceName string, iface *model.Interface, secrets *store.SecretStore) error {
 	if err := validate.InterfaceName(ifaceName); err != nil {
 		return err
 	}
-	confPath := filepath.Join(configDir, ifaceName+".conf")
+	data, err := RenderPeersFile(iface, secrets, time.Now())
+	if err != nil {
+		return err
+	}
+	return store.AtomicWriteBytes(PeersFilePath(dataDir, ifaceName), data, 0600)
+}
 
-	var head string
-	existing, err := os.ReadFile(confPath)
+// ReadPeersFileKeys returns the public keys listed in a peers file (used to
+// know which kernel peers wgmanage manages).
+func ReadPeersFileKeys(path string) map[string]bool {
+	out := map[string]bool{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		k, v, ok := strings.Cut(sc.Text(), "=")
+		if ok && strings.EqualFold(strings.TrimSpace(k), "publickey") {
+			out[strings.TrimSpace(v)] = true
+		}
+	}
+	return out
+}
+
+// ── root side: /etc/wireguard/<iface>.conf ─────────────────────────────────
+
+// SetupOptions configures SetupServerConf.
+type SetupOptions struct {
+	ConfigDir    string // /etc/wireguard
+	DataDir      string // /var/lib/wgmanage
+	NATInterface string // optional MASQUERADE interface for a NEW config
+}
+
+// SetupResult describes what SetupServerConf did.
+type SetupResult struct {
+	Path          string
+	Created       bool   // a new config was written
+	Changed       bool   // an existing config was rewritten
+	Backup        string // backup of the previous file, if any
+	RemovedPeers  int    // wgmanage-managed [Peer] sections moved to the peers file
+	ManualPeers   int    // [Peer] sections not known to wgmanage, kept verbatim
+	AddconfAdded  bool
+	PeersFilePath string
+}
+
+var newInterfaceTmpl = template.Must(template.New("iface").Parse(`# Created by "wgmanage interface setup". Owned by root; wgmanage never writes
+# this file. Peers managed by wgmanage are loaded from the PostUp file below.
+[Interface]
+PrivateKey = {{ .ServerPrivateKey }}
+Address = {{ .Address }}
+ListenPort = {{ .ListenPort }}
+{{ .AddconfLine }}
+{{ if .NATInterface }}PostUp = iptables -A FORWARD -i %i -j ACCEPT; iptables -A FORWARD -o %i -j ACCEPT; iptables -t nat -A POSTROUTING -o {{ .NATInterface }} -j MASQUERADE
+PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT; iptables -t nat -D POSTROUTING -o {{ .NATInterface }} -j MASQUERADE
+{{ end }}`))
+
+// SetupServerConf creates or converts /etc/wireguard/<iface>.conf so that
+// it loads the wgmanage peers file. Must run as root (CLI `interface setup`).
+//
+//   - New file: [Interface] with the server key from peers-secrets.yaml, the
+//     addconf PostUp and optional NAT rules (nat_interface comes from the
+//     root-owned config.toml, not from the service).
+//   - Existing file: [Interface] is kept verbatim and the addconf line is
+//     added; [Peer] sections of peers that wgmanage manages are removed (they
+//     now come from the peers file); other [Peer] sections (site-to-site
+//     peers added by hand) are kept. The previous file is backed up.
+func SetupServerConf(o SetupOptions, ifaceName string, iface *model.Interface, secrets *store.SecretStore) (*SetupResult, error) {
+	if err := validate.InterfaceName(ifaceName); err != nil {
+		return nil, err
+	}
+	res := &SetupResult{
+		Path:          filepath.Join(o.ConfigDir, ifaceName+".conf"),
+		PeersFilePath: PeersFilePath(o.DataDir, ifaceName),
+	}
+	line, err := AddconfLine(res.PeersFilePath)
+	if err != nil {
+		return nil, err
+	}
+	// The peers file must exist before wg-quick runs the PostUp.
+	if err := SyncPeersFile(o.DataDir, ifaceName, iface, secrets); err != nil {
+		return nil, fmt.Errorf("write peers file: %w", err)
+	}
+
+	existing, err := os.ReadFile(res.Path)
 	switch {
-	case err == nil:
-		head = interfaceSection(existing)
 	case os.IsNotExist(err):
-	default:
-		return fmt.Errorf("read %s: %w", confPath, err)
-	}
-	if !strings.Contains(strings.ToLower(head), "[interface]") {
-		head, err = renderNewInterface(ifaceName, iface, secrets, natIface)
+		out, err := renderNewInterface(ifaceName, iface, secrets, o.NATInterface, line)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		if err := os.MkdirAll(o.ConfigDir, 0700); err != nil {
+			return nil, err
+		}
+		if err := writeRootFile(res.Path, out); err != nil {
+			return nil, err
+		}
+		res.Created, res.AddconfAdded = true, true
+		return res, nil
+	case err != nil:
+		return nil, fmt.Errorf("read %s: %w", res.Path, err)
 	}
 
-	var peers []serverPeerData
+	managed := map[string]bool{}
 	for _, p := range iface.Peers {
-		if !p.Enabled {
-			continue
-		}
-		sd := serverPeerData{
-			Comment:    p.Name,
-			PublicKey:  p.PublicKey,
-			AllowedIPs: p.AllowedIPs,
-		}
-		if validate.PeerName(p.Name) != nil {
-			sd.Comment = "peer " + p.ID
-		}
-		if sec, err := secrets.Get(p.ID); err == nil {
-			sd.PresharedKey = sec.PresharedKey
-		}
-		for field, v := range map[string]string{"comment": sd.Comment, "public key": sd.PublicKey, "allowed ips": sd.AllowedIPs, "preshared key": sd.PresharedKey} {
-			if err := validate.ConfValue(field, v); err != nil {
-				return fmt.Errorf("peer %s: %w", p.ID, err)
-			}
-		}
-		peers = append(peers, sd)
+		managed[p.PublicKey] = true
 	}
+	out, st := convertServerConf(existing, line, managed)
+	res.RemovedPeers, res.ManualPeers, res.AddconfAdded = st.removed, st.manual, st.addconfAdded
+	if bytes.Equal(out, existing) {
+		return res, nil
+	}
+	res.Backup = fmt.Sprintf("%s.bak-%s", res.Path, time.Now().Format("20060102-150405"))
+	if err := os.WriteFile(res.Backup, existing, 0600); err != nil {
+		return nil, fmt.Errorf("backup %s: %w", res.Path, err)
+	}
+	if err := writeRootFile(res.Path, out); err != nil {
+		return nil, err
+	}
+	res.Changed = true
+	return res, nil
+}
 
-	var buf bytes.Buffer
-	buf.WriteString(head)
-	if err := peerSectionTmpl.Execute(&buf, peers); err != nil {
-		return fmt.Errorf("render server config: %w", err)
+func writeRootFile(path string, data []byte) error {
+	tmp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
-
-	tmp := fmt.Sprintf("%s.tmp.%d", confPath, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, buf.Bytes(), 0600); err != nil {
-		return fmt.Errorf("write tmp conf: %w", err)
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
 	}
-	if err := os.Rename(tmp, confPath); err != nil {
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("rename conf: %w", err)
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
 }
 
-func renderNewInterface(ifaceName string, iface *model.Interface, secrets *store.SecretStore, natIface string) (string, error) {
-	serverSec, err := secrets.Get("server-" + ifaceName)
-	if err != nil {
-		return "", fmt.Errorf("get server secret for %s: %w", ifaceName, err)
-	}
-	prefix, err := netip.ParsePrefix(iface.Subnet)
-	if err != nil {
-		return "", fmt.Errorf("parse subnet: %w", err)
-	}
-	sip, err := ServerIP(iface.Subnet)
-	if err != nil {
-		return "", err
-	}
-	if natIface != "" {
-		if err := validate.InterfaceName(natIface); err != nil {
-			return "", fmt.Errorf("nat interface: %w", err)
-		}
-	}
-	if err := validate.ConfValue("server private key", serverSec.PrivateKey); err != nil {
-		return "", err
-	}
-	var buf bytes.Buffer
-	if err := newInterfaceTmpl.Execute(&buf, newInterfaceData{
-		ServerPrivateKey: serverSec.PrivateKey,
-		ServerIP:         sip,
-		PrefixLen:        prefix.Bits(),
-		ListenPort:       iface.ListenPort,
-		NATInterface:     natIface,
-	}); err != nil {
-		return "", fmt.Errorf("render server interface: %w", err)
-	}
-	return buf.String(), nil
+type convertStats struct {
+	removed, manual int
+	addconfAdded    bool
 }
 
-// interfaceSection returns everything before the first [Peer] header, minus
-// the trailing blank and comment lines (those belong to the first peer — we
-// write a `# name` comment above every [Peer]).
-func interfaceSection(conf []byte) string {
-	var lines []string
+// convertServerConf rewrites an existing wg-quick config: keeps [Interface]
+// (adding the addconf line if missing), drops managed [Peer] sections
+// together with the `# name` comment wgmanage wrote above them, keeps the
+// rest verbatim.
+func convertServerConf(conf []byte, addconf string, managed map[string]bool) ([]byte, convertStats) {
+	var st convertStats
+	type section struct {
+		lines  []string
+		isPeer bool
+		pubKey string
+	}
+	var sections []*section
+	cur := &section{}
+	sections = append(sections, cur)
 	sc := bufio.NewScanner(bytes.NewReader(conf))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := sc.Text()
-		if strings.EqualFold(strings.TrimSpace(line), "[peer]") {
-			break
-		}
-		lines = append(lines, line)
-	}
-	for len(lines) > 0 {
-		t := strings.TrimSpace(lines[len(lines)-1])
-		if t == "" || strings.HasPrefix(t, "#") {
-			lines = lines[:len(lines)-1]
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") {
+			// Comments and blank lines right above a header belong to it.
+			var carry []string
+			for len(cur.lines) > 0 {
+				last := strings.TrimSpace(cur.lines[len(cur.lines)-1])
+				if last != "" && !strings.HasPrefix(last, "#") {
+					break
+				}
+				carry = append([]string{cur.lines[len(cur.lines)-1]}, carry...)
+				cur.lines = cur.lines[:len(cur.lines)-1]
+			}
+			cur = &section{lines: append(carry, line), isPeer: strings.EqualFold(t, "[peer]")}
+			sections = append(sections, cur)
 			continue
 		}
-		break
+		if k, v, ok := strings.Cut(t, "="); ok && cur.isPeer && strings.EqualFold(strings.TrimSpace(k), "publickey") {
+			cur.pubKey = strings.TrimSpace(v)
+		}
+		cur.lines = append(cur.lines, line)
 	}
-	if len(lines) == 0 {
-		return ""
+
+	hasAddconf := false
+	for _, s := range sections {
+		for _, l := range s.lines {
+			if normalizeConfLine(l) == normalizeConfLine(addconf) {
+				hasAddconf = true
+			}
+		}
 	}
-	return strings.Join(lines, "\n") + "\n"
+
+	var out []string
+	for _, s := range sections {
+		if s.isPeer {
+			if managed[s.pubKey] {
+				st.removed++
+				continue
+			}
+			st.manual++
+		}
+		lines := s.lines
+		if !s.isPeer && len(lines) > 0 && strings.EqualFold(strings.TrimSpace(firstHeader(lines)), "[interface]") && !hasAddconf {
+			// Insert after the last non-blank, non-comment line of [Interface].
+			idx := len(lines)
+			for idx > 0 {
+				t := strings.TrimSpace(lines[idx-1])
+				if t != "" && !strings.HasPrefix(t, "#") {
+					break
+				}
+				idx--
+			}
+			lines = append(append(append([]string{}, lines[:idx]...), addconf), lines[idx:]...)
+			hasAddconf, st.addconfAdded = true, true
+		}
+		out = append(out, lines...)
+	}
+	res := strings.Join(out, "\n")
+	if !strings.HasSuffix(res, "\n") {
+		res += "\n"
+	}
+	return []byte(res), st
+}
+
+func firstHeader(lines []string) string {
+	for _, l := range lines {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "[") {
+			return t
+		}
+	}
+	return ""
+}
+
+func normalizeConfLine(l string) string {
+	k, v, ok := strings.Cut(l, "=")
+	if !ok {
+		return strings.TrimSpace(l)
+	}
+	return strings.ToLower(strings.TrimSpace(k)) + "=" + strings.Join(strings.Fields(v), " ")
+}
+
+type newInterfaceData struct {
+	ServerPrivateKey string
+	Address          string
+	ListenPort       int
+	AddconfLine      string
+	NATInterface     string
+}
+
+func renderNewInterface(ifaceName string, iface *model.Interface, secrets *store.SecretStore, natIface, addconf string) ([]byte, error) {
+	serverSec, err := secrets.Get("server-" + ifaceName)
+	if err != nil {
+		return nil, fmt.Errorf("get server secret for %s: %w", ifaceName, err)
+	}
+	addr := iface.Address
+	if addr == "" {
+		prefix, err := netip.ParsePrefix(iface.Subnet)
+		if err != nil {
+			return nil, fmt.Errorf("parse subnet: %w", err)
+		}
+		sip, err := ServerIP(iface.Subnet)
+		if err != nil {
+			return nil, err
+		}
+		addr = fmt.Sprintf("%s/%d", sip, prefix.Bits())
+	}
+	if _, err := netip.ParsePrefix(addr); err != nil {
+		return nil, fmt.Errorf("server address %q: %w", addr, err)
+	}
+	if natIface != "" {
+		if err := validate.InterfaceName(natIface); err != nil {
+			return nil, fmt.Errorf("nat interface: %w", err)
+		}
+	}
+	if err := validate.ConfValue("server private key", serverSec.PrivateKey); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := newInterfaceTmpl.Execute(&buf, newInterfaceData{
+		ServerPrivateKey: serverSec.PrivateKey,
+		Address:          addr,
+		ListenPort:       iface.ListenPort,
+		AddconfLine:      addconf,
+		NATInterface:     natIface,
+	}); err != nil {
+		return nil, fmt.Errorf("render server interface: %w", err)
+	}
+	return buf.Bytes(), nil
 }
