@@ -93,13 +93,18 @@ jobs:
           cache: false
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      # Release binaries are built with the toolchain directive from go.mod
+      # (falling back to the go line), and stdlib vulnerabilities depend on
+      # it, so check against exactly that version.
+      - name: Release toolchain version
+        id: toolchain
+        run: |
+          v=$(sed -n 's/^toolchain go//p' go.mod)
+          [ -n "$v" ] || v=$(sed -n 's/^go //p' go.mod)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v6
         with:
-          # Vulnerabilities in the standard library depend on the toolchain the
-          # binary is built with, so check against the version from go.mod
-          # (the toolchain directive, if present, is honoured).
-          go-version-file: go.mod
-          check-latest: true
+          go-version: ${{ steps.toolchain.outputs.version }}
       - name: govulncheck
         run: "$HOME/go/bin/govulncheck ./..."
 
