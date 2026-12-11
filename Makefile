@@ -4,7 +4,7 @@ CMD      := ./cmd/wgmanage
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS  := -ldflags "-X main.version=$(VERSION) -s -w"
 
-.PHONY: build test lint install uninstall clean
+.PHONY: build test lint vulncheck cover install uninstall clean
 
 build:
 	mkdir -p $(BUILD_DIR)
@@ -15,8 +15,16 @@ test:
 	go test ./... -v -race
 
 lint:
+	@test -z "$$(gofmt -l .)" || { echo "gofmt:"; gofmt -l .; exit 1; }
 	go vet ./...
-	@command -v staticcheck >/dev/null && staticcheck ./... || true
+	go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+
+vulncheck:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+cover:
+	go test -race -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out | tail -1
 
 install: build
 	# Binary
