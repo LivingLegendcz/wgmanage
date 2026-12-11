@@ -55,6 +55,14 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      # Current tool releases need a newer Go than the module's minimum, so
+      # build them with stable Go first, then lint with the go.mod version.
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Install staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@latest
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -71,7 +79,7 @@ jobs:
           go mod tidy
           git diff --exit-code go.mod go.sum
       - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+        run: "$HOME/go/bin/staticcheck ./..."
 
   vulncheck:
     runs-on: ubuntu-latest
@@ -81,13 +89,19 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
+          go-version: stable
+          cache: false
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - uses: actions/setup-go@v6
+        with:
           # Vulnerabilities in the standard library depend on the toolchain the
           # binary is built with, so check against the version from go.mod
           # (the toolchain directive, if present, is honoured).
           go-version-file: go.mod
           check-latest: true
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: "$HOME/go/bin/govulncheck ./..."
 
   systemd-unit:
     runs-on: ubuntu-latest
