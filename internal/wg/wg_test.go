@@ -59,20 +59,3 @@ func TestServerIP(t *testing.T) {
 		t.Errorf("ServerIP = %q, want 10.10.0.1", ip)
 	}
 }
-
-func TestRenderClientConf(t *testing.T) {
-	iface := &struct {
-		DNS      string
-		Endpoint string
-	}{"1.1.1.1", "vpn.example.com:51820"}
-	_ = iface
-
-	// Test via the actual function
-	from := &testIface{dns: "1.1.1.1", endpoint: "vpn.example.com:51820"}
-	_ = from
-}
-
-type testIface struct {
-	dns      string
-	endpoint string
-}

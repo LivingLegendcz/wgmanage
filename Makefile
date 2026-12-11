@@ -21,14 +21,20 @@ lint:
 install: build
 	# Binary
 	install -Dm755 $(BUILD_DIR)/$(BINARY) /usr/local/bin/$(BINARY)
-	# Config
-	install -d /etc/wgmanage
-	[ -f /etc/wgmanage/config.toml ] || install -m640 config.example.toml /etc/wgmanage/config.toml
-	# Data directory
-	install -d -m750 /var/lib/wgmanage
-	# System user
+	# System user (must exist before files are chowned to it)
 	id -u wgmanage >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin wgmanage
-	chown wgmanage:wgmanage /var/lib/wgmanage
+	# Config: owned by root (the service cannot modify it), readable by the service group
+	install -d -m750 -o root -g wgmanage /etc/wgmanage
+	[ -f /etc/wgmanage/config.toml ] || install -m640 -o root -g wgmanage config.example.toml /etc/wgmanage/config.toml
+	chown root:wgmanage /etc/wgmanage/config.toml
+	chmod 640 /etc/wgmanage/config.toml
+	# Data directory
+	install -d -m750 -o wgmanage -g wgmanage /var/lib/wgmanage
+	# WireGuard config dir: the service writes <iface>.conf, root (wg-quick) reads it
+	install -d -m700 /etc/wireguard
+	chgrp wgmanage /etc/wireguard
+	chmod 770 /etc/wireguard
+	for f in /etc/wireguard/*.conf; do [ -e "$$f" ] && chgrp wgmanage "$$f" && chmod 660 "$$f"; done; true
 	# systemd
 	install -Dm644 wgmanage.service /etc/systemd/system/wgmanage.service
 	systemctl daemon-reload
@@ -38,7 +44,7 @@ install: build
 	@echo "Další kroky:"
 	@echo "  1. Vygeneruj master_secret:  wgmanage apikey generate-secret"
 	@echo "  2. Vygeneruj API klíč:       wgmanage apikey generate"
-	@echo "  3. Uprav config:             /etc/wgmanage/config.toml"
+	@echo "  3. Uprav config:             /etc/wgmanage/config.toml (api_key i master_secret jsou povinné)"
 	@echo "  4. Spusť:                    systemctl enable --now wgmanage"
 
 uninstall:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 
 	"github.com/wneessen/go-mail"
 )
@@ -14,14 +15,38 @@ type EmailNotifier struct {
 	user     string
 	password string
 	from     string
-	startTLS bool
 }
 
-func NewEmailNotifier(host string, port int, user, password, from string, startTLS bool) *EmailNotifier {
-	return &EmailNotifier{host: host, port: port, user: user, password: password, from: from, startTLS: startTLS}
+func NewEmailNotifier(host string, port int, user, password, from string) *EmailNotifier {
+	return &EmailNotifier{host: host, port: port, user: user, password: password, from: from}
 }
 
-func (e *EmailNotifier) Name() string { return "email" }
+// tlsOptions enforces encryption: implicit TLS on port 465, mandatory
+// STARTTLS elsewhere. Only a relay on localhost may be used without TLS.
+func (e *EmailNotifier) tlsOptions() []mail.Option {
+	var opts []mail.Option
+	switch {
+	case e.port == 465:
+		opts = append(opts, mail.WithSSLPort(false))
+	case isLoopback(e.host):
+		opts = append(opts, mail.WithTLSPortPolicy(mail.TLSOpportunistic))
+	default:
+		opts = append(opts, mail.WithTLSPortPolicy(mail.TLSMandatory))
+	}
+	// WithTLSPortPolicy/WithSSLPort set a default port; the configured one wins.
+	if e.port != 0 {
+		opts = append(opts, mail.WithPort(e.port))
+	}
+	return opts
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 func (e *EmailNotifier) Send(ctx context.Context, msg Message) error {
 	m := mail.NewMsg()
@@ -33,15 +58,21 @@ func (e *EmailNotifier) Send(ctx context.Context, msg Message) error {
 	}
 	m.Subject("WireGuard VPN – konfigurace pro " + msg.PeerName)
 
-	body := fmt.Sprintf("Dobrý den,\n\npřílohou zasíláme WireGuard konfiguraci pro zařízení: %s\n", msg.PeerName)
+	body := fmt.Sprintf("Dobrý den,\n\nje pro vás připravena WireGuard konfigurace pro zařízení: %s\n", msg.PeerName)
 	if msg.ClaimURL != "" {
-		body += fmt.Sprintf("\nNebo si stáhněte/naskenujte QR kód na:\n%s\n(platnost 24 hodin)\n", msg.ClaimURL)
+		body += fmt.Sprintf("\nKonfiguraci si stáhněte nebo naskenujte QR kód na jednorázovém odkazu:\n%s\n", msg.ClaimURL)
+		if exp := expiryText(msg.ExpiresAt); exp != "" {
+			body += fmt.Sprintf("(platnost do %s, odkaz lze otevřít jen jednou)\n", exp)
+		}
+	}
+	if len(msg.Config) > 0 {
+		body += "\nKonfigurace je také v příloze. Po importu e-mail smažte, obsahuje privátní klíč.\n"
 	}
 	body += "\nKonfiguraci importujte do aplikace WireGuard.\n"
 	m.SetBodyString(mail.TypeTextPlain, body)
 
 	if len(msg.Config) > 0 {
-		if err := m.AttachReader("wg0-"+msg.PeerName+".conf", bytes.NewReader([]byte(msg.Config))); err != nil {
+		if err := m.AttachReader("wg-"+msg.PeerName+".conf", bytes.NewReader([]byte(msg.Config))); err != nil {
 			return fmt.Errorf("attach config: %w", err)
 		}
 	}
@@ -51,18 +82,14 @@ func (e *EmailNotifier) Send(ctx context.Context, msg Message) error {
 		}
 	}
 
-	var tlsPolicy mail.TLSPolicy
-	if e.startTLS {
-		tlsPolicy = mail.TLSMandatory
-	} else {
-		tlsPolicy = mail.TLSOpportunistic
-	}
-	c, err := mail.NewClient(e.host,
-		mail.WithPort(e.port),
+	opts := append(e.tlsOptions(),
 		mail.WithUsername(e.user),
 		mail.WithPassword(e.password),
-		mail.WithTLSPolicy(tlsPolicy),
 	)
+	if e.user != "" {
+		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain))
+	}
+	c, err := mail.NewClient(e.host, opts...)
 	if err != nil {
 		return fmt.Errorf("smtp client: %w", err)
 	}

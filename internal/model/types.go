@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type Interface struct {
 	Name            string `yaml:"name"             json:"name"`
@@ -28,19 +31,29 @@ type Secret struct {
 	PresharedKey string `yaml:"preshared_key,omitempty"`
 }
 
+// Token is a one-time claim link. Only the SHA-256 hash of the secret token
+// is stored; the plaintext token exists only in the issued URL.
 type Token struct {
-	ID        string    `yaml:"id"         json:"id"`
-	PeerID    string    `yaml:"peer_id"    json:"peer_id"`
-	Token     string    `yaml:"token"      json:"token"`
-	ExpiresAt time.Time `yaml:"expires_at" json:"expires_at"`
-	Used      bool      `yaml:"used"       json:"used"`
+	ID        string    `yaml:"id"              json:"id"`
+	PeerID    string    `yaml:"peer_id"         json:"peer_id"`
+	Hash      string    `yaml:"hash,omitempty"  json:"-"`
+	Token     string    `yaml:"token,omitempty" json:"-"` // legacy plaintext (pre-hash tokens.yaml); never written anymore
+	ExpiresAt time.Time `yaml:"expires_at"      json:"expires_at"`
+	Used      bool      `yaml:"used"            json:"used"`
 }
 
-type DeliveryChannel string
+// PrimaryAddr returns the peer's own tunnel address (first entry of
+// AllowedIPs, e.g. "10.10.0.5/32"). Further entries are routed networks.
+func (p Peer) PrimaryAddr() string {
+	first, _, _ := strings.Cut(p.AllowedIPs, ",")
+	return strings.TrimSpace(first)
+}
 
-const (
-	DeliveryLink     DeliveryChannel = "link"
-	DeliveryEmail    DeliveryChannel = "email"
-	DeliveryThreema  DeliveryChannel = "threema"
-	DeliveryQR       DeliveryChannel = "qr"
-)
+// PrimaryIP returns PrimaryAddr without the prefix length.
+func (p Peer) PrimaryIP() string {
+	a := p.PrimaryAddr()
+	if i := strings.IndexByte(a, '/'); i >= 0 {
+		return a[:i]
+	}
+	return a
+}

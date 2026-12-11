@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/LivingLegendcz/wgmanage/internal/api"
-	"github.com/LivingLegendcz/wgmanage/internal/config"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
 )
@@ -51,7 +50,11 @@ func newRobot(t *testing.T) *robot {
 	tokens := store.NewTokenStore(dir)
 	mgr := &mockManager{addedPeers: make(map[string]wg.PeerConfig)}
 	recon := wg.NewReconciler(mgr, peers, secrets, dir)
-	srv := api.NewServer(peers, secrets, tokens, mgr, recon, testAPIKey, nil, dir, testDomain, testMaster, config.SMTPConfig{}, config.ThreemaConfig{})
+	srv := api.NewServer(api.Options{
+		Peers: peers, Secrets: secrets, Tokens: tokens, Mgr: mgr, Recon: recon,
+		APIKey: testAPIKey, MasterSecret: testMaster,
+		PublicBaseURL: "https://" + testDomain,
+	})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &robot{t: t, ts: ts, apiKey: testAPIKey}
@@ -296,26 +299,10 @@ func TestRobotFullLifecycle(t *testing.T) {
 		if !bytes.Contains(body, []byte("martin-laptop")) {
 			t.Error("claim page missing peer name")
 		}
-		if !bytes.Contains(body, []byte("/download")) {
-			t.Error("claim page missing download button")
+		if !bytes.Contains(body, []byte(`method="post"`)) {
+			t.Error("claim page missing confirmation form")
 		}
-		t.Log("✓ claim page renders with peer name and download button")
-	})
-
-	t.Run("QR code PNG generated", func(t *testing.T) {
-		resp, _ := http.Get(r.ts.URL + "/claim/" + tokenStr + "/qr.png")
-		if resp.StatusCode != 200 {
-			t.Fatalf("qr.png: %d", resp.StatusCode)
-		}
-		if resp.Header.Get("Content-Type") != "image/png" {
-			t.Errorf("want image/png, got %s", resp.Header.Get("Content-Type"))
-		}
-		body, _ := io.ReadAll(resp.Body)
-		// PNG magic bytes
-		if !bytes.HasPrefix(body, []byte{0x89, 'P', 'N', 'G'}) {
-			t.Error("response is not a PNG")
-		}
-		t.Logf("✓ QR PNG: %d bytes", len(body))
+		t.Log("✓ claim page renders with peer name and confirmation button")
 	})
 
 	t.Run("download config (uses token)", func(t *testing.T) {

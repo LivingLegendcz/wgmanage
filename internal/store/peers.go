@@ -76,11 +76,7 @@ func (s *PeerStore) AddPeerAutoIP(ifaceName string, p model.Peer) (string, error
 
 	var usedIPs []string
 	for _, existing := range iface.Peers {
-		ip := existing.AllowedIPs
-		if len(ip) > 3 && ip[len(ip)-3:] == "/32" {
-			ip = ip[:len(ip)-3]
-		}
-		usedIPs = append(usedIPs, ip)
+		usedIPs = append(usedIPs, existing.PrimaryIP())
 	}
 
 	nextIP, err := nextFreeIP(iface.Subnet, usedIPs)
