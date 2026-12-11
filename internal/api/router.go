@@ -78,7 +78,7 @@ func (s *Server) mountClaim(r chi.Router) {
 	claimAudit := func(action string) func(http.Handler) http.Handler {
 		return s.audited(auditSpec{action: action, actor: actorClaim})
 	}
-	r.With(RateLimit(20)).Route("/claim", func(r chi.Router) {
+	r.With(GlobalRateLimit(600), RateLimit(20)).Route("/claim", func(r chi.Router) {
 		r.Get("/{token}", th.ClaimPage)
 		r.With(claimAudit("claim.server_keys")).Post("/{token}", th.ClaimConfirm)
 		r.With(claimAudit("claim.download")).Get("/{token}/download", th.ClaimDownload)
@@ -112,7 +112,7 @@ func (s *Server) Handler() http.Handler {
 
 	th := s.tokensHandler()
 	ih := NewInterfacesHandler(s.o.Peers, s.o.Secrets, s.o.Recon)
-	ph := NewPeersHandler(s.o.Peers, s.o.Secrets, s.o.Mgr, s.o.Recon)
+	ph := NewPeersHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.Recon)
 	sh := NewSendHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.SMTP, s.o.Threema, s.o.PublicBaseURL, s.o.MasterSecret, s.o.TokenTTL)
 
 	a := func(action string, fields ...[]string) func(http.Handler) http.Handler {

@@ -15,20 +15,33 @@ type EmailNotifier struct {
 	user     string
 	password string
 	from     string
+	// STARTTLS = false explicitly allows an unencrypted connection to a
+	// remote relay (opportunistic STARTTLS). nil/true = TLS is mandatory.
+	STARTTLS *bool
 }
 
 func NewEmailNotifier(host string, port int, user, password, from string) *EmailNotifier {
 	return &EmailNotifier{host: host, port: port, user: user, password: password, from: from}
 }
 
+// allowsPlaintext reports whether the connection may fall back to plain SMTP:
+// only for a relay on localhost, or when smtp.starttls = false is set
+// explicitly (e.g. an internal relay on port 25 without TLS).
+func (e *EmailNotifier) allowsPlaintext() bool {
+	if e.port == 465 {
+		return false
+	}
+	return isLoopback(e.host) || (e.STARTTLS != nil && !*e.STARTTLS)
+}
+
 // tlsOptions enforces encryption: implicit TLS on port 465, mandatory
-// STARTTLS elsewhere. Only a relay on localhost may be used without TLS.
+// STARTTLS elsewhere unless allowsPlaintext.
 func (e *EmailNotifier) tlsOptions() []mail.Option {
 	var opts []mail.Option
 	switch {
 	case e.port == 465:
 		opts = append(opts, mail.WithSSLPort(false))
-	case isLoopback(e.host):
+	case e.allowsPlaintext():
 		opts = append(opts, mail.WithTLSPortPolicy(mail.TLSOpportunistic))
 	default:
 		opts = append(opts, mail.WithTLSPortPolicy(mail.TLSMandatory))
@@ -72,7 +85,11 @@ func (e *EmailNotifier) Send(ctx context.Context, msg Message) error {
 	m.SetBodyString(mail.TypeTextPlain, body)
 
 	if len(msg.Config) > 0 {
-		if err := m.AttachReader("wg-"+msg.PeerName+".conf", bytes.NewReader([]byte(msg.Config))); err != nil {
+		name := msg.FileName
+		if name == "" {
+			name = "wg-" + msg.PeerName + ".conf"
+		}
+		if err := m.AttachReader(name, bytes.NewReader([]byte(msg.Config))); err != nil {
 			return fmt.Errorf("attach config: %w", err)
 		}
 	}

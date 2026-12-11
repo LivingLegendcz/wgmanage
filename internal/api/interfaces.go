@@ -2,7 +2,9 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -90,6 +92,10 @@ func (h *InterfacesHandler) Add(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, fmt.Errorf("interface %s already exists", req.Name), http.StatusConflict)
 		return
 	}
+	if err := checkCollisions(pf, req.Subnet, req.ListenPort); err != nil {
+		jsonError(w, err, http.StatusConflict)
+		return
+	}
 	if _, err := os.Stat(filepath.Join(h.recon.ConfigDir(), req.Name+".conf")); err == nil {
 		jsonError(w, fmt.Errorf("%s.conf already exists in %s — use `wgmanage import` to take over a running interface", req.Name, h.recon.ConfigDir()), http.StatusConflict)
 		return
@@ -121,12 +127,36 @@ func (h *InterfacesHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The service cannot write /etc/wireguard (root-owned); it only writes
+	// the peers file. Root creates the wg-quick config once.
+	if err := h.recon.SyncConf(req.Name); err != nil {
+		slog.Warn("write peers file of new interface", "iface", req.Name, "err", err)
+	}
 	jsonOK(w, map[string]any{
 		"name":              iface.Name,
 		"server_public_key": kp.PublicKey,
 		"subnet":            iface.Subnet,
 		"endpoint":          iface.Endpoint,
+		"next_step":         fmt.Sprintf("sudo wgmanage interface setup -i %s && sudo systemctl enable --now wg-quick@%s", iface.Name, iface.Name),
 	})
+}
+
+// checkCollisions refuses a subnet that overlaps an existing interface or a
+// listen port that is already used: wg-quick up would fail later.
+func checkCollisions(pf *store.PeersFile, subnet string, port int) error {
+	newNet, err := netip.ParsePrefix(subnet)
+	if err != nil {
+		return err
+	}
+	for name, iface := range pf.Interfaces {
+		if n, err := netip.ParsePrefix(iface.Subnet); err == nil && n.Overlaps(newNet) {
+			return fmt.Errorf("subnet %s overlaps %s of interface %s", subnet, iface.Subnet, name)
+		}
+		if iface.ListenPort == port {
+			return fmt.Errorf("listen_port %d is already used by interface %s", port, name)
+		}
+	}
+	return nil
 }
 
 func (h *InterfacesHandler) Get(w http.ResponseWriter, r *http.Request) {

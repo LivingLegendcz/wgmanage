@@ -4,8 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/mail"
+	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,7 +37,7 @@ func main() {
 		SilenceUsage: true,
 	}
 	root.PersistentFlags().StringVarP(&cfgPath, "config", "c", "/etc/wgmanage/config.toml", "Cesta ke konfiguračnímu souboru")
-	root.AddCommand(serveCmd(), peerCmd(), tokenCmd(), qrCmd(), sendCmd(), backupCmd(), apikeyCmd(), importCmd(), auditCmd())
+	root.AddCommand(serveCmd(), peerCmd(), tokenCmd(), qrCmd(), sendCmd(), backupCmd(), apikeyCmd(), importCmd(), interfaceCmd(), tlsCmd(), auditCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -59,6 +64,14 @@ func loadDeps() (*deps, error) {
 	if err := os.MkdirAll(cfg.Server.DataDir, 0750); err != nil {
 		return nil, err
 	}
+	// `sudo wgmanage …`: files written as root are handed to the owner of the
+	// data directory (see store.AtomicWriteBytes). Also repair files that an
+	// older version left owned by root, which the service could not read.
+	if fixed, err := store.FixOwnership(cfg.Server.DataDir); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠ oprava vlastníka souborů v %s: %v\n", cfg.Server.DataDir, err)
+	} else if len(fixed) > 0 {
+		fmt.Fprintf(os.Stderr, "ℹ vlastník opraven na vlastníka %s: %s\n", cfg.Server.DataDir, strings.Join(fixed, ", "))
+	}
 	d := &deps{
 		cfg:    cfg,
 		peers:  store.NewPeerStore(cfg.Server.DataDir),
@@ -80,8 +93,54 @@ func loadDeps() (*deps, error) {
 		d.mgr = wg.NewDegradedManager(err.Error())
 	}
 	d.recon = wg.NewReconciler(d.mgr, d.peers, d.secrets, cfg.WG.ConfigDir)
-	d.recon.NATInterface = cfg.WG.NATInterface
 	return d, nil
+}
+
+// claimBaseURL returns the public base URL for claim links. Without a
+// configured domain/public_ip the public IP is detected (as `serve` does).
+func claimBaseURL(cfg *config.Config) string {
+	config.ResolvePublicHost(&cfg.Server)
+	claimAddr := cfg.Server.ListenHTTPS
+	if cfg.Server.ListenPublic != "" {
+		claimAddr = cfg.Server.ListenPublic
+	}
+	return api.PublicBaseURL(cfg.Server.PublicHost(), claimAddr, cfg.Server.Domain != "" || !cfg.Server.InsecureHTTP)
+}
+
+// requireActive refuses to issue links for disabled or expired peers.
+func requireActive(p *model.Peer) error {
+	if !p.Active(time.Now()) {
+		return fmt.Errorf("peer %s je vypnutý nebo mu vypršela platnost", p.ID)
+	}
+	return nil
+}
+
+func revokePeerTokens(d *deps, peerID string) {
+	if n, err := d.tokens.RevokeForPeer(peerID); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠ zneplatnění odkazů: %v\n", err)
+	} else if n > 0 {
+		fmt.Printf("  Zneplatněno jednorázových odkazů: %d\n", n)
+	}
+}
+
+// warnStartup logs configuration that works but is probably not intended.
+func warnStartup(cfg *config.Config) {
+	if len(cfg.Auth.AllowedAdminCIDRs) == 0 {
+		slog.Warn("auth.allowed_admin_cidrs is empty — the admin API is reachable by every client that can reach listen_https (including all VPN peers); only the API key protects it")
+	}
+	if cfg.Server.ListenPublic == "" {
+		if host, _, err := net.SplitHostPort(cfg.Server.ListenHTTPS); err == nil {
+			if a, err := netip.ParseAddr(host); err == nil && (a.IsPrivate() || a.IsLoopback()) {
+				slog.Warn("listen_https is a private address and listen_public is not set — claim links will not be reachable for users without VPN", "listen_https", cfg.Server.ListenHTTPS)
+			}
+		}
+	}
+	if cfg.Server.Domain == "" && !cfg.Server.InsecureHTTP {
+		slog.Warn("no domain: claim links use a self-signed certificate that end users cannot verify; prefer a domain (Let's Encrypt). Show the fingerprint with: wgmanage tls fingerprint")
+	}
+	if cfg.Threema.GatewayID != "" && cfg.Threema.PrivateKey == "" {
+		slog.Warn("threema.private_key not set — claim links are sent with send_simple and the gateway operator can read them")
+	}
 }
 
 // findPeerIface returns the interface name that contains peerID.
@@ -112,6 +171,20 @@ func serveCmd() *cobra.Command {
 			// Resolve public host (domain > public_ip > auto-detect).
 			config.ResolvePublicHost(&cfg.Server)
 
+			warnStartup(cfg)
+
+			// Formats: legacy plaintext tokens → hashes, secrets → v2 (AAD).
+			if ok, err := d.tokens.Migrate(); err != nil {
+				return fmt.Errorf("migrate tokens.yaml: %w", err)
+			} else if ok {
+				slog.Info("migrated legacy plaintext claim tokens to hashes")
+			}
+			if ok, err := d.secrets.Migrate(); err != nil {
+				return fmt.Errorf("migrate peers-secrets.yaml (wrong master_secret?): %w", err)
+			} else if ok {
+				slog.Info("migrated peers-secrets.yaml to v2 (AES-GCM bound to record ID)")
+			}
+
 			// Fix placeholder endpoints in peers.yaml with the real public host.
 			if h := cfg.Server.PublicHost(); h != "" {
 				fixPlaceholderEndpoints(d.peers, h)
@@ -121,6 +194,7 @@ func serveCmd() *cobra.Command {
 			// This handles "installed on a server where WG is already running" scenario.
 			if autoImportIfEmpty(d.peers, d.secrets, cfg) {
 				slog.Info("auto-import complete — rename imported peers via web UI or peer patch")
+				slog.Warn("client .conf files in the WireGuard config directory contain private keys in plaintext; delete them after verifying the import", "dir", cfg.WG.ConfigDir)
 			}
 
 			slog.Info("startup reconcile")
@@ -132,7 +206,7 @@ func serveCmd() *cobra.Command {
 			defer stop()
 
 			go wg.WatchPeersFile(ctx, d.peers.Path(), d.recon)
-			go wg.StartMonitor(ctx, d.mgr, d.peers, cfg.WG.Monitor())
+			go wg.StartMonitor(ctx, d.mgr, d.peers, d.tokens, cfg.WG.Monitor())
 			go func() {
 				_ = d.tokens.Purge()
 				t := time.NewTicker(6 * time.Hour)
@@ -166,9 +240,14 @@ func serveCmd() *cobra.Command {
 				Threema:       cfg.Threema,
 			})
 
-			listeners := []appTLS.Listener{{Addr: cfg.Server.ListenHTTPS, Handler: srv.Handler()}}
-			if cfg.Server.ListenPublic != "" && cfg.Server.ListenPublic != cfg.Server.ListenHTTPS {
-				listeners = append(listeners, appTLS.Listener{Addr: cfg.Server.ListenPublic, Handler: srv.PublicHandler()})
+			// listen_public=":443" + listen_https="10.10.0.1:443" share one
+			// wildcard socket, dispatched by local address.
+			listeners := appTLS.PlanListeners(cfg.Server.ListenHTTPS, srv.Handler(), cfg.Server.ListenPublic, srv.PublicHandler())
+			selfSigned := []string{cfg.Server.PublicHost()}
+			if h, _, err := net.SplitHostPort(cfg.Server.ListenHTTPS); err == nil {
+				if a, err := netip.ParseAddr(h); err == nil && !a.IsUnspecified() {
+					selfSigned = append(selfSigned, h)
+				}
 			}
 			err = appTLS.Run(ctx, appTLS.Options{
 				Domain:          cfg.Server.Domain,
@@ -176,7 +255,7 @@ func serveCmd() *cobra.Command {
 				DataDir:         cfg.Server.DataDir,
 				ListenHTTP:      cfg.Server.ListenHTTP,
 				InsecureHTTP:    cfg.Server.InsecureHTTP,
-				SelfSignedHosts: []string{cfg.Server.PublicHost()},
+				SelfSignedHosts: selfSigned,
 				Listeners:       listeners,
 			})
 			slog.Info("wgmanage stopped")
@@ -286,15 +365,11 @@ func peerCmd() *cobra.Command {
 				_ = d.secrets.Delete(peer.ID)
 				return err
 			}
-			if err := d.mgr.AddPeer(iface, wg.PeerConfig{
-				PublicKey:    kp.PublicKey,
-				PresharedKey: kp.PresharedKey,
-				AllowedIP:    peer.AllowedIPs,
-			}); err != nil {
+			if err := d.mgr.AddPeer(iface, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ Peer uložen, ale do kernelu se nepřidal (je wg-quick spuštěn?): %v\n  Projeví se při příštím reconcile.\n", err)
 			}
 			if err := d.recon.SyncConf(iface); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ Zápis %s.conf selhal: %v\n", iface, err)
+				fmt.Fprintf(os.Stderr, "⚠ Zápis %s selhal: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
 			d.audit("peer.create", iface, peer.ID, peer.Name, map[string]any{"allowed_ips": peer.AllowedIPs, "public_key": peer.PublicKey})
 			fmt.Printf("✓ Peer přidán\n  ID:         %s\n  Jméno:      %s\n  IP:         %s\n  Public key: %s\n",
@@ -330,10 +405,16 @@ func peerToggleCmd(name string, enable bool) *cobra.Command {
 			}
 			defer d.mgr.Close()
 			if err := d.peers.UpdatePeer(iface, peerID, func(p *model.Peer) error {
+				if enable && p.Expired(time.Now()) {
+					return fmt.Errorf("peerovi vypršela platnost (%s) — nejdřív ji změň nebo zruš v UI/API", p.ExpiresAt.Local().Format("02.01.2006 15:04"))
+				}
 				p.Enabled = enable
 				return nil
 			}); err != nil {
 				return err
+			}
+			if !enable {
+				revokePeerTokens(d, peerID)
 			}
 			if err := d.recon.Reconcile(); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ reconcile: %v\n", err)
@@ -381,11 +462,12 @@ func peerDeleteCmd() *cobra.Command {
 			if err := d.secrets.Delete(peerID); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ smazání klíče: %v\n", err)
 			}
+			revokePeerTokens(d, peerID)
 			if err := d.mgr.RemovePeer(iface, peer.PublicKey); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ odebrání z kernelu: %v\n", err)
 			}
 			if err := d.recon.SyncConf(iface); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ zápis %s.conf: %v\n", iface, err)
+				fmt.Fprintf(os.Stderr, "⚠ zápis %s: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
 			d.audit("peer.delete", iface, peerID, peer.Name, nil)
 			fmt.Printf("✓ Peer %s smazán\n", peerID)
@@ -439,9 +521,9 @@ func peerPatchCmd() *cobra.Command {
 				details["notes"] = notes
 			}
 			d.audit("peer.update", iface, peerID, "", details)
-			// The peer name appears as a comment in the server config.
+			// The peer name appears as a comment in the peers file.
 			if err := d.recon.SyncConf(iface); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ zápis %s.conf: %v\n", iface, err)
+				fmt.Fprintf(os.Stderr, "⚠ zápis %s: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
 			return nil
 		},
@@ -476,14 +558,14 @@ func tokenCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if name, _, _ := findPeerIface(pf, peerID); name == "" {
+			name, _, peer := findPeerIface(pf, peerID)
+			if name == "" {
 				return fmt.Errorf("peer %s neexistuje", peerID)
 			}
-			claimAddr := cfg.Server.ListenHTTPS
-			if cfg.Server.ListenPublic != "" {
-				claimAddr = cfg.Server.ListenPublic
+			if err := requireActive(peer); err != nil {
+				return err
 			}
-			base := api.PublicBaseURL(cfg.Server.PublicHost(), claimAddr, cfg.Server.Domain != "" || !cfg.Server.InsecureHTTP)
+			base := claimBaseURL(cfg)
 			if base == "" {
 				return fmt.Errorf("pro odkaz je potřeba nastavit server.domain nebo server.public_ip")
 			}
@@ -551,6 +633,10 @@ func sendCmd() *cobra.Command {
 			if peerID == "" || to == "" {
 				return fmt.Errorf("--peer a --to jsou povinné")
 			}
+			addr, err := mail.ParseAddress(to)
+			if err != nil {
+				return fmt.Errorf("neplatná e-mailová adresa: %w", err)
+			}
 			d, err := loadDeps()
 			if err != nil {
 				return err
@@ -564,11 +650,7 @@ func sendCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			claimAddr := cfg.Server.ListenHTTPS
-			if cfg.Server.ListenPublic != "" {
-				claimAddr = cfg.Server.ListenPublic
-			}
-			base := api.PublicBaseURL(cfg.Server.PublicHost(), claimAddr, cfg.Server.Domain != "" || !cfg.Server.InsecureHTTP)
+			base := claimBaseURL(cfg)
 			if base == "" {
 				return fmt.Errorf("pro odkaz je potřeba nastavit server.domain nebo server.public_ip")
 			}
@@ -576,7 +658,7 @@ func sendCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			msg := notify.Message{PeerName: peerName, ClaimURL: base + "/claim/" + tok, ExpiresAt: t.ExpiresAt, Recipient: to}
+			msg := notify.Message{PeerName: peerName, ClaimURL: base + "/claim/" + tok, ExpiresAt: t.ExpiresAt, Recipient: addr.Address, FileName: wg.ConfFileName(iface, peerName)}
 			if cfg.SMTP.AttachConfig {
 				png, err := notify.RenderQRPNG(conf)
 				if err != nil {
@@ -585,6 +667,7 @@ func sendCmd() *cobra.Command {
 				msg.Config, msg.QRCodePNG = conf, png
 			}
 			en := notify.NewEmailNotifier(cfg.SMTP.Host, cfg.SMTP.Port, cfg.SMTP.User, cfg.SMTP.Password, cfg.SMTP.From)
+			en.STARTTLS = cfg.SMTP.STARTTLS
 			if err := en.Send(context.Background(), msg); err != nil {
 				return err
 			}
@@ -613,6 +696,9 @@ func clientConf(d *deps, iface, peerID string) (string, string, error) {
 	}
 	conf, peer, err := wg.ClientConfig(ifaceData, peerID, d.secrets, d.mgr)
 	if err != nil {
+		return "", "", err
+	}
+	if err := requireActive(peer); err != nil {
 		return "", "", err
 	}
 	return conf, peer.Name, nil
@@ -724,7 +810,7 @@ Klientské privátní klíče NEJSOU dostupné — importovaní peeři jsou ozna
 				fmt.Printf("  Přeskočeno (již spravováno): %d\n", res.SkippedPeers)
 				for _, p := range res.Imported {
 					keyStatus := "⚠ bez privátního klíče"
-					if p.Notes != wg.ImportedWithoutKeyNote {
+					if sec, err := d.secrets.Get(p.ID); err == nil && sec.PrivateKey != "" {
 						keyStatus = "✓ s privátním klíčem"
 					}
 					fmt.Printf("  → %-18s %-30s %s\n", p.AllowedIPs, p.Name, keyStatus)
@@ -741,7 +827,7 @@ Klientské privátní klíče NEJSOU dostupné — importovaní peeři jsou ozna
 			return nil
 		},
 	}
-	cmd.Flags().String("endpoint", "", "Veřejný endpoint serveru (např. vpn.example.com:51820)")
+	cmd.Flags().String("endpoint", "", "Veřejná adresa serveru (vpn.example.com nebo vpn.example.com:51820); port se bere z ListenPort každého interfacu, explicitní port platí jen při jediném interfacu")
 	return cmd
 }
 
@@ -754,12 +840,9 @@ func autoImportIfEmpty(peers *store.PeerStore, secrets *store.SecretStore, cfg *
 	}
 
 	slog.Info("peers.yaml is empty — attempting auto-import from running WireGuard")
-	// Use public host (domain or detected IP) as WG endpoint hint
-	endpoint := ""
-	if h := cfg.Server.PublicHost(); h != "" {
-		endpoint = h + ":51820"
-	}
-	results, err := wg.ImportFromKernel(peers, secrets, cfg.WG.ConfigDir, endpoint)
+	// Public host (domain or detected IP) as endpoint hint; the port comes
+	// from each interface's ListenPort.
+	results, err := wg.ImportFromKernel(peers, secrets, cfg.WG.ConfigDir, cfg.Server.PublicHost())
 	if err != nil {
 		slog.Warn("auto-import failed (WG not running?)", "err", err)
 		return false
@@ -790,11 +873,14 @@ func fixPlaceholderEndpoints(peers *store.PeerStore, publicHost string) {
 				}
 			}
 			if needsFix {
-				port := "51820"
+				port := strconv.Itoa(iface.ListenPort)
 				if idx := strings.LastIndex(iface.Endpoint, ":"); idx > 0 {
 					port = iface.Endpoint[idx+1:]
 				}
-				iface.Endpoint = publicHost + ":" + port
+				if iface.ListenPort == 0 && port == "" {
+					port = "51820"
+				}
+				iface.Endpoint = net.JoinHostPort(strings.Trim(publicHost, "[]"), port)
 				slog.Info("fixed placeholder endpoint", "iface", iface.Name, "endpoint", iface.Endpoint)
 				updated = true
 			}
@@ -804,4 +890,103 @@ func fixPlaceholderEndpoints(peers *store.PeerStore, publicHost string) {
 	if err != nil {
 		slog.Warn("fix placeholder endpoints", "err", err)
 	}
+}
+
+// ── interface setup (root) ─────────────────────────────────────────────────
+
+func interfaceCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "interface", Short: "Správa WireGuard interfaců"}
+	setup := &cobra.Command{
+		Use:   "setup",
+		Short: "Vytvořit nebo převést /etc/wireguard/<iface>.conf (spouští root)",
+		Long: `Připraví konfiguraci wg-quick tak, aby načítala peery spravované wgmanage
+ze souboru <data_dir>/<iface>.peers (PostUp = wg addconf %i …).
+
+Služba wgmanage pak do /etc/wireguard vůbec nezapisuje: soubor, který root
+spouští, vlastní jen root. Spouštěj jako root, po instalaci, upgradu a po
+vytvoření nového interfacu přes API.
+
+- Konfigurace neexistuje: vytvoří [Interface] se serverovým klíčem
+  a volitelným NAT (wireguard.nat_interface).
+- Konfigurace existuje: [Interface] zůstane beze změny, přidá se řádek
+  s wg addconf, sekce [Peer] spravované wgmanage se přesunou do peer souboru,
+  ručně přidaní peeři (site-to-site) zůstanou. Původní soubor se zálohuje.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			only, _ := cmd.Flags().GetString("interface")
+			if os.Geteuid() != 0 {
+				return fmt.Errorf("interface setup zapisuje do %s, spusť ho jako root (sudo)", "/etc/wireguard")
+			}
+			d, err := loadDeps()
+			if err != nil {
+				return err
+			}
+			defer d.mgr.Close()
+			pf, err := d.peers.Load()
+			if err != nil {
+				return err
+			}
+			if only != "" {
+				if _, ok := pf.Interfaces[only]; !ok {
+					return fmt.Errorf("interface %s nenalezen v peers.yaml", only)
+				}
+			}
+			o := wg.SetupOptions{ConfigDir: d.cfg.WG.ConfigDir, DataDir: d.cfg.Server.DataDir, NATInterface: d.cfg.WG.NATInterface}
+			var failed bool
+			for name, iface := range pf.Interfaces {
+				if only != "" && name != only {
+					continue
+				}
+				res, err := wg.SetupServerConf(o, name, iface, d.secrets)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "✗ %s: %v\n", name, err)
+					failed = true
+					continue
+				}
+				switch {
+				case res.Created:
+					fmt.Printf("✓ %s vytvořen\n", res.Path)
+				case res.Changed:
+					fmt.Printf("✓ %s převeden (záloha: %s)\n", res.Path, res.Backup)
+					fmt.Printf("  Peerů přesunuto do %s: %d, ručních [Peer] ponecháno: %d\n", res.PeersFilePath, res.RemovedPeers, res.ManualPeers)
+					fmt.Println("  Zkontroluj zbylé PostUp/PostDown v [Interface] — spouští je root.")
+				default:
+					fmt.Printf("✓ %s už je nastavený\n", res.Path)
+				}
+			}
+			if err := os.Chmod(d.cfg.WG.ConfigDir, 0700); err != nil {
+				fmt.Fprintf(os.Stderr, "⚠ chmod %s: %v\n", d.cfg.WG.ConfigDir, err)
+			}
+			if failed {
+				return fmt.Errorf("některé interfacy se nepodařilo nastavit")
+			}
+			fmt.Println("\nPro načtení změn: systemctl restart wg-quick@<iface> (nebo wg addconf <iface> <peer soubor>)")
+			return nil
+		},
+	}
+	setup.Flags().StringP("interface", "i", "", "Jen tento interface (výchozí: všechny z peers.yaml)")
+	cmd.AddCommand(setup)
+	return cmd
+}
+
+// ── tls ───────────────────────────────────────────────────────────────────
+
+func tlsCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "tls", Short: "TLS certifikát"}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "fingerprint",
+		Short: "Vypsat SHA-256 otisk self-signed certifikátu (pro ověření v prohlížeči)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				return err
+			}
+			fp, err := appTLS.CertFingerprint(filepath.Join(cfg.Server.DataDir, "certs"))
+			if err != nil {
+				return fmt.Errorf("self-signed certifikát nenalezen (vytvoří ho až běžící server bez domény): %w", err)
+			}
+			fmt.Printf("SHA-256: %s\n", fp)
+			return nil
+		},
+	})
+	return cmd
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
@@ -156,7 +157,7 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 			slog.Warn("claim pubkey: remove old key from kernel", "peer", t.PeerID, "err", err)
 		}
 	}
-	if after.Enabled {
+	if after.Active(time.Now()) {
 		if err := h.mgr.AddPeer(iface.Name, wg.PeerConfig{PublicKey: pub, PresharedKey: psk, AllowedIP: after.AllowedIPs}); err != nil {
 			slog.Warn("claim pubkey: add to kernel (will sync on reconcile)", "peer", t.PeerID, "err", err)
 		}

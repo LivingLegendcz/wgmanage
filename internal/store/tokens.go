@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/token"
 	"gopkg.in/yaml.v3"
@@ -42,14 +41,86 @@ func (s *TokenStore) load() (*TokensFile, error) {
 	if err := yaml.Unmarshal(data, &tf); err != nil {
 		return nil, fmt.Errorf("parse tokens.yaml: %w", err)
 	}
+	migrateLegacyTokens(&tf, time.Now())
 	return &tf, nil
+}
+
+// migrateLegacyTokens converts plaintext tokens written by versions before
+// hashing: the plaintext is replaced by its hash, the ID (which used to be a
+// prefix of the token) is regenerated and the expiry is capped to
+// MaxTokenTTL from now. Reports whether anything changed.
+func migrateLegacyTokens(tf *TokensFile, now time.Time) bool {
+	changed := false
+	for i := range tf.Tokens {
+		t := &tf.Tokens[i]
+		if t.Token == "" {
+			continue
+		}
+		if t.Hash == "" {
+			t.Hash = token.Hash(t.Token)
+		}
+		t.Token = ""
+		t.ID = token.NewID()
+		if limit := now.Add(MaxTokenTTL).UTC(); t.ExpiresAt.After(limit) {
+			t.ExpiresAt = limit
+		}
+		changed = true
+	}
+	return changed
+}
+
+// Migrate rewrites tokens.yaml when it still contains legacy plaintext tokens.
+func (s *TokenStore) Migrate() (bool, error) {
+	var changed bool
+	err := s.withLock(func() error {
+		data, err := os.ReadFile(s.path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read tokens.yaml: %w", err)
+		}
+		var tf TokensFile
+		if err := yaml.Unmarshal(data, &tf); err != nil {
+			return fmt.Errorf("parse tokens.yaml: %w", err)
+		}
+		if changed = migrateLegacyTokens(&tf, time.Now()); changed {
+			return s.save(&tf)
+		}
+		return nil
+	})
+	return changed, err
+}
+
+// RevokeForPeer invalidates every unused token of peerID. Called when the
+// peer's keys are rotated, or the peer is disabled, expired or deleted: an
+// old link must never hand out the new private key.
+func (s *TokenStore) RevokeForPeer(peerID string) (int, error) {
+	n := 0
+	err := s.withLock(func() error {
+		tf, err := s.load()
+		if err != nil {
+			return err
+		}
+		for i := range tf.Tokens {
+			if tf.Tokens[i].PeerID == peerID && !tf.Tokens[i].Used {
+				tf.Tokens[i].Used = true
+				n++
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		return s.save(tf)
+	})
+	return n, err
 }
 
 // withLock runs fn under the in-process mutex and the cross-process flock.
 func (s *TokenStore) withLock(fn func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock tokens: %w", err)
 	}
@@ -58,12 +129,9 @@ func (s *TokenStore) withLock(fn func() error) error {
 }
 
 // matches reports whether the stored token t corresponds to the plaintext tok.
+// Legacy plaintext entries are converted to hashes on load.
 func matches(t *model.Token, tok string) bool {
-	if t.Hash != "" {
-		return subtle.ConstantTimeCompare([]byte(t.Hash), []byte(token.Hash(tok))) == 1
-	}
-	// Legacy entry written before tokens were hashed.
-	return t.Token != "" && subtle.ConstantTimeCompare([]byte(t.Token), []byte(tok)) == 1
+	return t.Hash != "" && subtle.ConstantTimeCompare([]byte(t.Hash), []byte(token.Hash(tok))) == 1
 }
 
 // Issue creates a new HMAC-bound token for peerID, persists only its hash and

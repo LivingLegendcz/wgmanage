@@ -20,8 +20,9 @@ listen_http = ":80"
 listen_https = "10.10.0.1:443"
 
 # Veřejný listener jen pro jednorázové odkazy (/claim/*) — nový uživatel ještě nemá VPN.
-# Admin API ani web UI na něm nejsou. Použij veřejnou IP serveru nebo jiný port než listen_https.
-# listen_public = "203.0.113.10:443"
+# Admin API ani web UI na něm nejsou. ":443" funguje i spolu s listen_https na stejném portu
+# (jeden socket, požadavky na adresu listen_https dostanou admin rozhraní) — i na cloudu za NAT.
+# listen_public = ":443"
 
 # Bez domény se použije self-signed certifikát (otisk je v logu při startu).
 # true = čisté HTTP — API klíč i privátní klíče jdou nešifrovaně, jen pro lokální vývoj!
@@ -39,9 +40,10 @@ master_secret = ""  # POVINNÉ (min. 32 znaků) — bez něj server nenastartuje
 # Vygeneruj: wgmanage apikey generate
 api_key = ""  # POVINNÉ (min. 32 znaků) — bez něj server nenastartuje
 
-# Volitelné: omezení přístupu k admin UI na konkrétní IP adresy
-# Pokud je prázdné a listen_https je 10.10.0.1:443, je přístup automaticky omezen na VPN tunelem
-# allowed_admin_cidrs = ["1.2.3.4/32", "192.168.1.0/24"]
+# DOPORUČENO: omezení přístupu k admin API na konkrétní adresy (např. jen tvoje VPN zařízení).
+# Prázdné = admin API vidí každý, kdo se dostane na listen_https — při 10.10.0.1:443 tedy
+# VŠICHNI VPN klienti; chrání ho jen API klíč (server při startu varuje).
+# allowed_admin_cidrs = ["10.10.0.2/32"]
 
 [wireguard]
 # Adresář s WireGuard konfiguracemi (wg0.conf atd.)
@@ -53,8 +55,9 @@ monitor_interval = "30s"
 # Výchozí platnost jednorázových odkazů (1h–720h), platí i pro e-mail a Threemu
 default_token_ttl = "24h"
 
-# Odchozí síťové rozhraní pro NAT (MASQUERADE). Použije se jen při vytvoření NOVÉHO
-# <iface>.conf — existující sekce [Interface] se nikdy nepřepisuje. Prázdné = bez NAT pravidel.
+# Odchozí síťové rozhraní pro NAT (MASQUERADE). Použije ho jen `sudo wgmanage interface setup`
+# při vytvoření NOVÉHO <iface>.conf (vlastní ho root) — služba sama do /etc/wireguard nezapisuje.
+# Prázdné = bez NAT pravidel.
 # nat_interface = "eth0"
 
 [smtp]
@@ -64,10 +67,18 @@ default_token_ttl = "24h"
 # user = "noreply@example.com"
 # password = ""
 # from = "WireGuard VPN <noreply@example.com>"
-# starttls = true
-# TLS je vždy vyžadováno (port 465 = implicitní TLS); bez TLS jen relay na localhostu.
+# TLS je povinné (port 465 = implicitní TLS, jinak STARTTLS); bez TLS jen relay na localhostu.
+# starttls = false povolí nešifrované spojení i na jiný relay (např. interní port 25) — nedoporučeno.
+# starttls = false
 # Přiložit .conf a QR kód (obsahují privátní klíč) — výchozí je poslat jen jednorázový odkaz.
 # attach_config = false
+
+[threema]
+# gateway_id = "*MYGATE1"
+# api_secret = ""
+# Privátní klíč E2E gateway ID (64 hex znaků) → zprávy end-to-end šifrované (send_e2e).
+# Bez něj se použije send_simple a odkaz může přečíst i provozovatel brány.
+# private_key = ""
 
 [log]
 # Úroveň logování: debug, info, warn, error

@@ -18,17 +18,35 @@ import (
 )
 
 // OnlineThreshold is how recent the last handshake must be for "online".
-const OnlineThreshold = 3 * time.Minute
+const OnlineThreshold = wg.OnlineThreshold
 
 type PeersHandler struct {
 	peers   *store.PeerStore
 	secrets *store.SecretStore
+	tokens  *store.TokenStore
 	mgr     wg.ManagerIface
 	recon   *wg.Reconciler
 }
 
-func NewPeersHandler(peers *store.PeerStore, secrets *store.SecretStore, mgr wg.ManagerIface, recon *wg.Reconciler) *PeersHandler {
-	return &PeersHandler{peers: peers, secrets: secrets, mgr: mgr, recon: recon}
+func NewPeersHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens *store.TokenStore, mgr wg.ManagerIface, recon *wg.Reconciler) *PeersHandler {
+	return &PeersHandler{peers: peers, secrets: secrets, tokens: tokens, mgr: mgr, recon: recon}
+}
+
+// errPeerExpired is returned when an expired peer is (re-)enabled without a
+// new expiry.
+var errPeerExpired = errors.New("peer has expired — set a new expires_at (or null) to enable it again")
+
+// revokeTokens invalidates all claim links of a peer: after a key rotation,
+// disable or delete an old link must not hand out a configuration.
+func (h *PeersHandler) revokeTokens(peerID, op string) {
+	if h.tokens == nil {
+		return
+	}
+	if n, err := h.tokens.RevokeForPeer(peerID); err != nil {
+		slog.Error("revoke claim links after "+op, "peer", peerID, "err", err)
+	} else if n > 0 {
+		slog.Info("revoked claim links", "peer", peerID, "count", n, "reason", op)
+	}
 }
 
 // loadPeer returns the interface and verifies that the peer exists, together
@@ -92,8 +110,12 @@ func (h *PeersHandler) List(w http.ResponseWriter, r *http.Request) {
 			pr.TxBytes = s.TxBytes
 			pr.Online = time.Since(s.LastHandshake) < OnlineThreshold
 		}
-		if sec, err := h.secrets.Get(p.ID); err == nil && sec.PrivateKey != "" {
-			pr.HasPrivateKey = true
+		sec, err := h.secrets.Get(p.ID)
+		switch {
+		case err == nil:
+			pr.HasPrivateKey = sec.PrivateKey != ""
+		case !errors.Is(err, store.ErrSecretNotFound):
+			slog.Error("list peers: secrets unavailable", "peer", p.ID, "err", err)
 		}
 		out[i] = pr
 	}
@@ -118,6 +140,10 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validate.PeerName(req.Name); err != nil {
 		jsonError(w, err, http.StatusBadRequest)
+		return
+	}
+	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
+		jsonError(w, fmt.Errorf("expires_at must be in the future"), http.StatusBadRequest)
 		return
 	}
 	if _, status, err := loadPeer(h.peers, ifaceName, ""); err != nil {
@@ -173,11 +199,7 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 	peer.AllowedIPs = allocatedIP
 
-	if err := h.mgr.AddPeer(ifaceName, wg.PeerConfig{
-		PublicKey:    kp.PublicKey,
-		PresharedKey: kp.PresharedKey,
-		AllowedIP:    allocatedIP,
-	}); err != nil {
+	if err := h.mgr.AddPeer(ifaceName, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
 		slog.Warn("wgctrl add peer (will sync on reconcile)", "peer", peer.Name, "err", err)
 	}
 	h.syncConf(ifaceName, "add")
@@ -232,8 +254,9 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var updated model.Peer
+	var updated, before model.Peer
 	err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
+		before = *p
 		if req.Name != nil {
 			p.Name = *req.Name
 		}
@@ -246,12 +269,22 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		if setExpiry {
 			p.ExpiresAt = expiresAt
 		}
+		if !before.Enabled && p.Enabled && p.Expired(time.Now()) {
+			return errPeerExpired
+		}
 		updated = *p
 		return nil
 	})
+	if errors.Is(err, errPeerExpired) {
+		jsonError(w, err, http.StatusConflict)
+		return
+	}
 	if err != nil {
 		jsonError(w, err, http.StatusInternalServerError)
 		return
+	}
+	if before.Enabled && !updated.Enabled {
+		h.revokeTokens(peerID, "disable")
 	}
 
 	h.reconcile("patch")
@@ -276,6 +309,7 @@ func (h *PeersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if err := h.secrets.Delete(peerID); err != nil {
 		slog.Warn("delete peer: remove secret", "peer", peerID, "err", err)
 	}
+	h.revokeTokens(peerID, "delete")
 	if err := h.mgr.RemovePeer(ifaceName, pubKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
 		slog.Warn("delete peer: remove from kernel", "peer", peerID, "err", err)
 	}
@@ -299,12 +333,23 @@ func (h *PeersHandler) setEnabled(w http.ResponseWriter, r *http.Request, enable
 		jsonError(w, err, status)
 		return
 	}
-	if err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
+	err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
+		if enabled && p.Expired(time.Now()) {
+			return errPeerExpired
+		}
 		p.Enabled = enabled
 		return nil
-	}); err != nil {
+	})
+	if errors.Is(err, errPeerExpired) {
+		jsonError(w, err, http.StatusConflict)
+		return
+	}
+	if err != nil {
 		jsonError(w, err, http.StatusInternalServerError)
 		return
+	}
+	if !enabled {
+		h.revokeTokens(peerID, "disable")
 	}
 	h.reconcile("enable/disable")
 	jsonOK(w, map[string]bool{"enabled": enabled})
@@ -328,6 +373,13 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldSecret, oldErr := h.secrets.Get(peerID)
+	if oldErr != nil && !errors.Is(oldErr, store.ErrSecretNotFound) {
+		// Unreadable secrets: rolling back would be impossible.
+		jsonError(w, fmt.Errorf("read current keys: %w", oldErr), http.StatusInternalServerError)
+		return
+	}
+	// Old links would hand out the NEW private key — revoke them first.
+	h.revokeTokens(peerID, "rotate-keys")
 
 	if err := h.secrets.Set(peerID, &model.Secret{
 		PrivateKey:   kp.PrivateKey,
@@ -356,15 +408,15 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if old.PublicKey != "" {
-		_ = h.mgr.RemovePeer(ifaceName, old.PublicKey)
+		if err := h.mgr.RemovePeer(ifaceName, old.PublicKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
+			slog.Warn("rotate keys: remove old key from kernel (will sync on reconcile)", "peer", peerID, "err", err)
+		}
 	}
-	// A disabled peer must stay out of the kernel.
-	if old.Enabled {
-		if err := h.mgr.AddPeer(ifaceName, wg.PeerConfig{
-			PublicKey:    kp.PublicKey,
-			PresharedKey: kp.PresharedKey,
-			AllowedIP:    old.AllowedIPs,
-		}); err != nil {
+	// A disabled or expired peer must stay out of the kernel.
+	if old.Active(time.Now()) {
+		rotated := old
+		rotated.PublicKey = kp.PublicKey
+		if err := h.mgr.AddPeer(ifaceName, wg.PeerConfigFor(&rotated, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
 			slog.Warn("rotate keys: wgctrl add (will sync on reconcile)", "peer", peerID, "err", err)
 		}
 	}
@@ -404,6 +456,8 @@ func configErrorStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, wg.ErrNoServerKey):
 		return http.StatusServiceUnavailable
+	case errors.Is(err, wg.ErrSecretsUnavailable):
+		return http.StatusInternalServerError // logged by jsonError
 	default:
 		return http.StatusUnprocessableEntity
 	}

@@ -42,6 +42,8 @@ func NewTokensHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens
 	}
 }
 
+var errPeerInactive = errors.New("peer is disabled or expired — no claim link can be issued")
+
 type createTokenRequest struct {
 	TTLHours int `json:"ttl_hours"`
 }
@@ -64,8 +66,13 @@ func (h *TokensHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if _, status, err := loadPeer(h.peers, ifaceName, peerID); err != nil {
+	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
+	if err != nil {
 		jsonError(w, err, status)
+		return
+	}
+	if !wg.FindPeer(iface, peerID).Active(time.Now()) {
+		jsonError(w, errPeerInactive, http.StatusConflict)
 		return
 	}
 
@@ -118,6 +125,19 @@ func (h *TokensHandler) validToken(w http.ResponseWriter, r *http.Request, tok s
 		http.Error(w, "invalid token", http.StatusForbidden)
 		return t, false
 	}
+	// A disabled or expired peer gets no configuration, even with a link
+	// issued before it was disabled.
+	pf, err := h.peers.Load()
+	if err != nil {
+		http.Error(w, "server error", http.StatusInternalServerError)
+		return t, false
+	}
+	if iface := findPeerIface(pf, t.PeerID); iface != nil {
+		if p := wg.FindPeer(iface, t.PeerID); !p.Active(time.Now()) {
+			http.Error(w, "link expired or already used", http.StatusGone)
+			return t, false
+		}
+	}
 	return t, true
 }
 
@@ -135,7 +155,7 @@ func (h *TokensHandler) renderForToken(w http.ResponseWriter, t model.Token) (st
 	}
 	conf, peer, err := wg.ClientConfig(iface, t.PeerID, h.secrets, h.mgr)
 	if err != nil {
-		slog.Error("claim: render config", "token_id", t.ID, "err", err)
+		slog.Error("claim: render config", "token_id", t.ID, "peer", t.PeerID, "err", err)
 		status := http.StatusInternalServerError
 		if errors.Is(err, wg.ErrNoServerKey) {
 			status = http.StatusServiceUnavailable

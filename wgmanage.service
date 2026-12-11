@@ -14,7 +14,7 @@ RestartSec=5s
 # Graceful shutdown on SIGTERM (in-flight requests get up to 10 s)
 KillSignal=SIGTERM
 TimeoutStopSec=20s
-# Files created by the service (e.g. /etc/wireguard/wg0.conf) are not world readable
+# Files created by the service are not world readable
 UMask=0007
 
 # Potřebujeme přístup k WireGuard kernel interface
@@ -48,7 +48,9 @@ SystemCallFilter=~@privileged @resources @obsolete @mount @swap @reboot @raw-io 
 SystemCallErrorNumber=EPERM
 # AF_NETLINK: WireGuard configuration (wgctrl); AF_INET/6: HTTP(S) and ACME
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-ReadWritePaths=/var/lib/wgmanage /etc/wireguard
+# Only the data directory: the service writes <iface>.peers there and never
+# touches /etc/wireguard (root-owned wg-quick configs run PostUp as root).
+ReadWritePaths=/var/lib/wgmanage
 
 # Network
 PrivateNetwork=false

@@ -11,7 +11,8 @@ WireGuard management tool — single binary, no database, no Docker. Runs as a s
 - HTTPS s automatickým Let's Encrypt certifikátem (ACME) nebo detekce veřejné IP
 - Import existujících peerů z běžícího WireGuard (včetně privátních klíčů z client .conf souborů)
 - Degraded mode — web UI funguje i když WireGuard interface není dostupný
-- Po restartu automaticky reconciluje stav kernelu s `peers.yaml`
+- Po restartu automaticky reconciluje stav kernelu s `peers.yaml` (přidá, aktualizuje i odebere peery)
+- Služba nikdy nezapisuje soubor, který spouští root: peery jdou do `data_dir/<iface>.peers` a `wg-quick` je načte přes `wg addconf`
 
 ## Architektura
 
@@ -20,15 +21,26 @@ WireGuard management tool — single binary, no database, no Docker. Runs as a s
   peers.yaml            # deklarativní stav peerů (644, git-friendly, bez privátních klíčů)
   peers-secrets.yaml    # privátní klíče šifrované AES-256-GCM (600)
   tokens.yaml           # jednorázové tokeny — jen SHA-256 hash, ne samotný odkaz (600)
+  wg0.peers             # peery pro wg-quick ve formátu `wg setconf` — bez PostUp/skriptů (600)
   certs/                # Let's Encrypt certifikáty (certmagic) nebo self-signed certifikát
+
+/etc/wireguard/         # 700 root — wgmanage sem nezapisuje
+  wg0.conf              # [Interface] + PostUp = wg addconf %i /var/lib/wgmanage/wg0.peers (600 root)
 ```
 
-**Žádná databáze.** `peers.yaml` je source of truth. Ruční editace souboru automaticky spustí reconcile přes fsnotify.
+**Žádná databáze.** `peers.yaml` je source of truth. Ruční editace souboru automaticky spustí reconcile přes fsnotify
+(nové peery, změny AllowedIPs/PSK/endpointu, vypnutí i smazání se propíšou do kernelu).
+
+**Hranice oprávnění:** `wg0.conf`, který `wg-quick` spouští jako root (včetně `PostUp`), vlastní jen root a vytváří ho
+`sudo wgmanage interface setup`. Služba (uživatel `wgmanage`) zapisuje jen `wg0.peers`, jehož formát žádné příkazy
+nezná — kompromitovaná služba tak nezíská root. Ručně přidané `[Peer]` sekce ve `wg0.conf` (např. site-to-site)
+wgmanage nechává být a reconciler je z kernelu neodebírá.
 
 ```
 ┌──────────────────────────────────────────────────┐
 │ SERVER                                            │
-│  wg-quick@wg0  ←── /etc/wireguard/wg0.conf       │
+│  wg-quick@wg0  ←── /etc/wireguard/wg0.conf (root)│
+│        └ PostUp: wg addconf ← data_dir/wg0.peers │
 │  wgmanage      ←── peers.yaml + peers-secrets    │
 │    │                                              │
 │    ├── HTTP API  :443 (jen přes VPN tunel)        │
@@ -63,9 +75,13 @@ sudo wgmanage apikey generate          # → api_key do config.toml
 sudo nano /etc/wgmanage/config.toml
 
 # 5. Spuštění
+sudo systemctl enable --now wgmanage      # existující WG se při prvním startu importuje
+sudo wgmanage interface setup             # wg0.conf načítá peery z /var/lib/wgmanage/wg0.peers
 sudo systemctl enable --now wg-quick@wg0
-sudo systemctl enable --now wgmanage
 ```
+
+Nový interface vytvořený přes API (`POST /api/v1/interfaces`) potřebuje jednorázově root:
+`sudo wgmanage interface setup -i wg1 && sudo systemctl enable --now wg-quick@wg1` (odpověď API ten příkaz vrací).
 
 ## Konfigurace
 
@@ -79,20 +95,20 @@ domain        = "vpn.example.com"   # doménové jméno pro Let's Encrypt
 acme_email    = "admin@example.com"
 listen_http   = ":80"               # ACME challenge + redirect na HTTPS
 listen_https  = "10.10.0.1:443"     # admin UI + API, bind jen na WG IP — nedostupné z internetu
-listen_public = "203.0.113.10:443"  # jen /claim/* pro nové uživatele bez VPN (veřejná IP serveru)
+listen_public = ":443"              # jen /claim/* pro nové uživatele bez VPN (lze i se stejným portem jako listen_https)
 # insecure_http = false             # true = bez domény čisté HTTP (jen pro vývoj!)
 data_dir      = "/var/lib/wgmanage"
 master_secret = "hex64..."          # wgmanage apikey generate-secret  (POVINNÉ)
 
 [auth]
 api_key = "hex64..."                # wgmanage apikey generate  (POVINNÉ)
-# allowed_admin_cidrs = ["1.2.3.4/32"]  # volitelné IP omezení
+allowed_admin_cidrs = ["10.10.0.2/32"]  # DOPORUČENO: jen admin peeři; prázdné = admin API vidí každý, kdo dosáhne na listen_https (i všichni VPN klienti)
 
 [wireguard]
 config_dir        = "/etc/wireguard"
 monitor_interval  = "30s"
 default_token_ttl = "24h"           # 1h–720h, použije se i pro e-mail a Threemu
-nat_interface     = "eth0"          # MASQUERADE v NOVĚ vytvořeném wg0.conf (prázdné = bez NAT)
+nat_interface     = "eth0"          # MASQUERADE ve wg0.conf, který NOVĚ vytvoří `sudo wgmanage interface setup` (prázdné = bez NAT)
 
 [smtp]
 # Gmail: získej App password na myaccount.google.com/apppasswords (vyžaduje 2FA)
@@ -101,13 +117,14 @@ port     = 587
 user     = "tvuj@gmail.com"
 password = "xxxx xxxx xxxx xxxx"
 from     = "WireGuard VPN <tvuj@gmail.com>"
-starttls = true    # TLS je vždy povinné (port 465 = implicitní TLS); bez TLS jen relay na localhostu
+# starttls = false  # jen pro interní relay bez TLS (např. port 25); výchozí: TLS povinné (465 = implicitní TLS), bez TLS jen relay na localhostu
 attach_config = false  # true = přiložit .conf a QR (obsahují privátní klíč) — výchozí je jen odkaz
 
 [threema]
 # Threema Gateway: registrace na gateway.threema.ch
-gateway_id = "*MYGATE1"   # začíná *
+gateway_id  = "*MYGATE1"   # začíná *
 api_secret  = "..."
+private_key = "hex64..."   # E2E gateway ID: zprávy end-to-end šifrované (send_e2e); bez klíče čte odkaz i provozovatel brány
 
 [log]
 level  = "info"   # debug | info | warn | error
@@ -121,19 +138,21 @@ Adresa se použije v claim URL a jako WireGuard endpoint v klientských konfigur
 | Konfigurace | Výsledek |
 |---|---|
 | `domain = "vpn.example.com"` | `https://vpn.example.com/claim/...` (Let's Encrypt) |
-| `public_ip = "1.2.3.4"` | `https://1.2.3.4[:PORT]/claim/...` (self-signed certifikát, otisk je v logu) |
-| Nic nenastaveno | Auto-detekce přes api.ipify.org při startu (paralelní, timeout 4s) |
+| `public_ip = "1.2.3.4"` | `https://1.2.3.4[:PORT]/claim/...` (self-signed certifikát, otisk: `wgmanage tls fingerprint`) |
+| Nic nenastaveno | Auto-detekce přes 3 služby; platí jen adresa, na které se shodnou aspoň 2 (jinak nastav `public_ip`) |
 
 Port v odkazu se bere z `listen_public`, pokud je nastavené, jinak z `listen_https`.
-Bez domény server používá self-signed certifikát uložený v `data_dir/certs/` (stabilní otisk napříč restarty);
-čisté HTTP jen s `insecure_http = true`.
+Bez domény server používá self-signed certifikát uložený v `data_dir/certs/` (stabilní otisk napříč restarty,
+při změně veřejné IP se přegeneruje); čisté HTTP jen s `insecure_http = true`. Koncový uživatel otisk ověřit neumí,
+proto pro claim odkazy z internetu doporučujeme doménu.
 
 ### Veřejné claim odkazy (`listen_public`)
 
 `listen_https` typicky poslouchá jen na VPN adrese, takže nový uživatel bez VPN by svůj odkaz neotevřel.
-`listen_public` spustí druhý listener, který obsluhuje **jen** `/claim/*` a `/healthz` – admin API ani web UI
-na něm nejsou. Na Linuxu nejde současně bindovat `:443` a `10.10.0.1:443`, proto použij konkrétní veřejnou IP
-(`"203.0.113.10:443"`) nebo jiný port (`":8443"`).
+`listen_public` obsluhuje **jen** `/claim/*` a `/healthz` – admin API ani web UI na něm nejsou.
+`listen_public = ":443"` spolu s `listen_https = "10.10.0.1:443"` funguje i na cloudových VM za NAT: wgmanage
+otevře jeden socket na `:443` a požadavky na 10.10.0.1 obslouží admin rozhraním, všechny ostatní jen claim stránkami.
+Bez `listen_public` a s privátní `listen_https` server při startu varuje, že odkazy nebudou z internetu dostupné.
 
 Při startu wgmanage automaticky opraví placeholder endpointy v `peers.yaml` (nastavené při importu) na reálnou adresu.
 
@@ -144,7 +163,7 @@ Pokud WireGuard již běží s existujícími peery, wgmanage je při **prvním 
 ```
 1. Detekuje prázdný peers.yaml
 2. Načte server privátní klíč z kernelu → uloží šifrovaně do peers-secrets.yaml
-3. Načte subnet, DNS z /etc/wireguard/wg0.conf
+3. Načte subnet, adresu serveru, DNS (i search domény) a Endpoint/PersistentKeepalive site-to-site peerů z /etc/wireguard/wg0.conf
 4. Prohledá /etc/wireguard/ a /etc/wireguard/clients/ pro client .conf soubory
 5. Pokud najde client.conf s privátním klíčem → plný import (lze okamžitě vydat konfigurace)
 6. Ostatní peeři → import bez klíče (viditelní a monitorovaní, klíč nelze zpětně získat)
@@ -152,7 +171,8 @@ Pokud WireGuard již běží s existujícími peery, wgmanage je při **prvním 
 
 Ruční import / refresh:
 ```bash
-wgmanage import [--endpoint vpn.example.com:51820]
+sudo wgmanage import [--endpoint vpn.example.com]   # port se bere z ListenPort každého interfacu
+sudo wgmanage interface setup                       # převede wg0.conf na načítání wg0.peers
 ```
 
 Přejmenování importovaných peerů:
@@ -161,6 +181,10 @@ wgmanage peer patch --peer <uuid> --interface wg0 --name "martin-laptop"
 ```
 
 ## CLI
+
+CLI lze spouštět přes `sudo`: soubory, které zapíše, dostanou vlastníka datového adresáře (uživatel `wgmanage`),
+takže je běžící služba dál přečte. Root-owned soubory po starších verzích se při spuštění CLI pod rootem opraví.
+Kernel aktualizuje běžící služba (sleduje `peers.yaml`).
 
 ```bash
 # Správa peerů
@@ -176,8 +200,10 @@ wgmanage qr           --peer <uuid> --interface wg0   # QR kód v terminálu (AS
 wgmanage token create --peer <uuid> --ttl 24          # jednorázový HTTPS odkaz
 wgmanage send email   --peer <uuid> --to user@example.com
 
-# Import z běžícího WireGuard
-wgmanage import [--endpoint vpn.example.com:51820]
+# Import z běžícího WireGuard a nastavení wg-quick (root)
+wgmanage import [--endpoint vpn.example.com]
+wgmanage interface setup [-i wg0]
+wgmanage tls fingerprint                              # otisk self-signed certifikátu
 
 # Audit log
 wgmanage audit tail [-n 50] [--json]                # poslední změny (kdo, odkud, co)
@@ -262,45 +288,74 @@ Každá změna přes API, CLI i claim odkaz (vytvoření, úprava, zapnutí/vypn
 
 | Vrstva | Mechanismus |
 |---|---|
-| Privátní klíče | AES-256-GCM šifrování, klíč z HKDF(master_secret), plaintext pouze v RAM |
+| Privátní klíče | AES-256-GCM, klíč z HKDF(master_secret), AAD = ID záznamu + pole (šifrované klíče nejde prohodit mezi peery), plaintext pouze v RAM |
 | API auth | Bearer token, `subtle.ConstantTimeCompare` (ochrana proti timing útokům) |
 | Síťová izolace | Management UI binduje na VPN IP (10.10.0.1), nedostupné z internetu |
 | IP allowlist | Volitelné CIDR omezení přístupu k admin API |
-| Claim tokeny | HMAC-SHA256 + nonce, jednorázové (QR i soubor jen v jedné POST odpovědi), TTL 1h–30 dní, na disku jen SHA-256 hash, v logu maskované |
-| Konfigurace WG | Validace jména interface, DNS, endpointu i jména peera; hodnoty s novým řádkem, `#` nebo `[` se do configu nikdy nezapíšou |
-| Existující wg0.conf | Sekce `[Interface]` (vlastní PostUp, MTU, adresa) se zachovává, přegenerují se jen `[Peer]` |
+| Claim tokeny | HMAC-SHA256 + nonce, jednorázové (QR i soubor jen v jedné POST odpovědi), TTL 1h–30 dní, na disku jen SHA-256 hash, v logu maskované; rotace klíčů, vypnutí, expirace i smazání peera vydané odkazy zneplatní |
+| Konfigurace WG | Validace jména interface, DNS, endpointu i jména peera, IPv6 zóny (`%…`) odmítnuté; každá hodnota se těsně před zápisem kontroluje na řídicí znaky, `#`, `[`, `%`; fuzz testy |
+| Hranice root/služba | Služba zapisuje jen `data_dir/<iface>.peers` (formát `wg setconf`, žádné hooky); `wg0.conf` vlastní root, `/etc/wireguard` je 700 |
+| Expirace | Prošlý peer se nedostane do kernelu ani do `wg0.peers`, nejde znovu zapnout a jeho odkazy nefungují (i když je interface dole) |
 | HTTP server | Timeouty (slowloris), limit těla 64 KB, graceful shutdown na SIGTERM, `X-Forwarded-For` se ignoruje |
-| Soubory | Atomic write (tmp+rename, crash-safe), `peers-secrets.yaml` perm 600 |
+| Soubory | Atomic write (tmp + fsync + rename + fsync adresáře), `peers-secrets.yaml` perm 600, při běhu pod rootem vlastník = vlastník data_dir |
 | In-process safety | `sync.Mutex` + flock — concurrent requests nemohou dostat stejnou IP |
 | Rotace klíčů | `rotate-keys` ověří peera předem, při chybě vrátí původní klíč |
 | systemd | `CAP_NET_ADMIN` (ne root), `ProtectSystem=strict`, `NoNewPrivileges=true`, seccomp `SystemCallFilter=@system-service`, `RestrictAddressFamilies`, `MemoryDenyWriteExecute`, `Protect*` (ověř `systemd-analyze security wgmanage`) |
 | Web UI / claim | CSP bez `unsafe-inline` (`script-src 'self'; style-src 'self'`), žádné inline skripty, styly ani `onclick` |
 | CI | GitHub Actions: build, `go vet`, testy s `-race`, gofmt, staticcheck, govulncheck (i týdně), kontrola systemd unitu; Dependabot |
-| Rate limiting | 200 req/min (admin), 20 req/min (/claim), auto-GC paměti |
-| Validace vstupu | Název: max 64 znaků; subnet: CIDR max /16; endpoint: hostname/IP + port; DNS: seznam IP |
-| Konfigurace | `api_key` a `master_secret` povinné (min. 32 znaků), chybějící soubor = chyba |
-| Detekce IP | `net.ParseIP()` validace odpovědí z externích služeb |
+| Rate limiting | Klouzavé okno; 200 req/min (admin), 20 req/min (/claim) na IPv4 adresu nebo IPv6 /64, globálně 600 req/min na /claim |
+| Audit přihlášení | Neúspěšná autentizace a odmítnutí allowlistem se logují s IP (pro fail2ban) |
+| Validace vstupu | Název: max 64 znaků; subnet: CIDR max /16, bez překryvu s jiným interfacem; port: unikátní; endpoint: hostname/IP + port; DNS: IP + search domény |
+| Konfigurace | `api_key` a `master_secret` povinné (min. 32 znaků, aspoň 10 různých znaků, bez mezer), chybějící soubor = chyba |
+| Detekce IP | Shoda aspoň dvou ze tří služeb, jen veřejné adresy |
+| Threema | S `private_key` end-to-end šifrování (NaCl box), jinak varování při startu |
 
 ## Jak to funguje po restartu
 
 ```
 1. systemd spustí wg-quick@wg0
-   → načte /etc/wireguard/wg0.conf → WireGuard tunel je up
+   → načte /etc/wireguard/wg0.conf, PostUp `wg addconf` načte peery z data_dir/wg0.peers → tunel je up
 
 2. systemd spustí wgmanage (After=wg-quick@wg0)
    → detekuje veřejnou IP (paralelně, max 4s timeout)
    → opraví placeholder endpointy v peers.yaml na reálnou adresu
    → auto-import pokud peers.yaml prázdný (viz sekce výše)
    → načte peers.yaml, dohledá privátní klíče v peers-secrets.yaml
-   → wgctrl: porovná deklarovaný stav s kernelem → reconcile
-   → aktualizuje [Peer] sekce v /etc/wireguard/wg0.conf ([Interface] zůstává beze změny)
+   → převede staré tokeny (plaintext → hash) a peers-secrets.yaml na formát v2 (AAD)
+   → wgctrl: porovná deklarovaný stav s kernelem → přidá, aktualizuje (AllowedIPs, PSK, keepalive, endpoint) a odebere peery
+   → zapíše data_dir/wg0.peers (jen aktivní peeři; /etc/wireguard nepíše)
    → spustí fsnotify watcher na data_dir/peers.yaml (ruční editace = auto-reconcile do 500ms)
-   → spustí HTTP server + monitoring goroutinu (každých 30s: stats, kontrola expirace)
+   → spustí HTTP server + monitoring goroutinu (každých 30s: stats, kontrola expirace i při vypnutém interfacu)
 
 3. Pokud wgctrl není dostupný (chybí CAP_NET_ADMIN nebo interface down)
    → degraded mode: server nastartuje, web UI funguje, WG sync pozastavena
    → při příštím reconcile (restart nebo file change) se kernel dohání
 ```
+
+## Upgrade ze starší verze (UPGRADING)
+
+```bash
+sudo systemctl stop wgmanage
+sudo make install                 # chown -R /var/lib/wgmanage, /etc/wireguard zpět na 700 root, wgmanage interface setup
+sudo systemctl start wgmanage
+sudo systemctl restart wg-quick@wg0   # načte peery z /var/lib/wgmanage/wg0.peers
+```
+
+Změny, které mohou vyžadovat zásah:
+
+- **`/etc/wireguard/wg0.conf` už služba nepřepisuje.** `wgmanage interface setup` (spouští ho `make install`) do něj
+  přidá `PostUp = wg addconf %i /var/lib/wgmanage/wg0.peers`, spravované `[Peer]` sekce přesune do peer souboru a původní
+  soubor zálohuje jako `wg0.conf.bak-<datum>`. Zkontroluj, že v `[Interface]` nezůstal žádný `PostUp`, který tam nepatří.
+  Nový interface z API vyžaduje `sudo wgmanage interface setup -i <iface>`.
+- **CLI pod rootem** (`sudo wgmanage …`) je teď bezpečné; soubory zůstanou uživateli `wgmanage`.
+- **Prošlé peery** nejde zapnout bez změny `expires_at`; claim odkazy se zneplatní při rotaci klíčů, vypnutí i smazání.
+- **`peers-secrets.yaml`** se při prvním startu převede na formát v2 (AAD). Starší verze ho pak nepřečte – před upgradem si udělej `wgmanage backup`.
+- **Staré plaintext tokeny** se převedou na hash a platnost se omezí na 30 dní.
+- **`api_key` / `master_secret`** musí mít aspoň 10 různých znaků a žádné mezery (vygenerované klíče to splňují).
+- **`smtp.starttls`**: výchozí je povinné TLS; interní relay bez TLS na jiném než localhost hostu vyžaduje `starttls = false`.
+- **DNS** může obsahovat search domény (`10.0.0.1, corp.lan`); IPv6 adresy se zónou (`fe80::1%eth0`) se odmítají.
+- **Detekce veřejné IP** vyžaduje shodu dvou služeb; když se neshodnou, nastav `public_ip`.
+- Přechody z dřívějších verzí: bez domény se místo HTTP používá self-signed TLS, claim funguje přes GET → POST a `/qr.png` už neexistuje.
 
 ## Vývoj a testování
 
@@ -337,7 +392,7 @@ EOF
 ## Struktura projektu
 
 ```
-cmd/wgmanage/main.go        Cobra CLI — serve, peer, token, qr, send, import, backup, apikey
+cmd/wgmanage/main.go        Cobra CLI — serve, peer, token, qr, send, import, interface setup, tls, backup, apikey
 internal/
   config/
     config.go               TOML konfigurace (Server, Auth, WG, SMTP, Threema, Log)
@@ -352,8 +407,8 @@ internal/
     iface.go                ManagerIface + degradedManager (no-op pro offline mode)
     manager.go              wgctrl wrapper (AddPeer, RemovePeer, Stats, DevicePublicKey)
     keygen.go               wgtypes.GenerateKey() — keypair + preshared key
-    confgen.go              Renderování client .conf a server wg0.conf
-    ippool.go               NextFreeIP — iterace subnetu s loopback checkem
+    confgen.go              Client .conf, peer soubor (wg setconf) a `interface setup` pro root wg0.conf
+    ippool.go               ServerIP (alokace adres: store.NextFreeIP)
     reconciler.go           Diff peers.yaml vs wgctrl kernel state → apply
     watcher.go              fsnotify + time.Timer debounce (500ms)
     monitor.go              Background goroutina: stats poll, expiry enforcement
@@ -371,9 +426,11 @@ internal/
     notifier.go             Notifier interface + Dispatcher
     qr.go                   PNG + ASCII terminal QR
     email.go                SMTP backend (go-mail)
-    threema.go              Threema Gateway simple API
+    threema.go              Threema Gateway (E2E přes send_e2e, nebo simple API)
   tls/
     acme.go                 certmagic HTTPS setup + HTTP redirect/challenge
+    listeners.go            Sdílený port admin + veřejného listeneru (dispatch podle lokální adresy)
+    selfsigned.go           Self-signed certifikát (přegenerování při změně IP, práva klíče)
   web/
     static/index.html       Embedded HTMX admin dashboard
 ```
