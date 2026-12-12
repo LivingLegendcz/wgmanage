@@ -6,7 +6,6 @@
 const API = '/api/v1';
 const REFRESH_MS = 15000;
 const EXPIRING_DAYS = 7;
-const INACTIVE_DAYS = 30;
 const DAY = 86400000;
 
 const $ = id => document.getElementById(id);
@@ -78,7 +77,10 @@ const STATE_LABEL = { online: 'online', offline: 'offline', disabled: 'vypnutý'
 const STATE_ORDER = { online: 0, offline: 1, expired: 2, disabled: 3 };
 const active = p => p.enabled && !isExpired(p);
 const noKey = p => !p.has_private_key && p.key_origin !== 'client';
-const inactive = p => active(p) && (!p.last_handshake || Date.now() - new Date(p.last_handshake) > INACTIVE_DAYS * DAY);
+// Idle = active but not connected for wireguard.idle_days (decided by the
+// server, which remembers handshakes across restarts).
+const inactive = p => !!p.idle;
+const conflict = p => !!p.ip_conflict;
 const expiring = p => active(p) && daysLeft(p) <= EXPIRING_DAYS;
 
 const FILTERS = [
@@ -87,7 +89,8 @@ const FILTERS = [
   ['offline', 'Offline', p => state(p) === 'offline'],
   ['off', 'Vypnuté a prošlé', p => !active(p)],
   ['expiring', `Vyprší do ${EXPIRING_DAYS} dní`, expiring],
-  ['inactive', `Neaktivní ${INACTIVE_DAYS}+ dní`, inactive],
+  ['inactive', 'Nečinné', inactive],
+  ['conflict', 'Konflikt IP', conflict],
   ['nokey', 'Bez klíče', noKey],
 ];
 const filterFn = k => (FILTERS.find(f => f[0] === k) || FILTERS[0])[2];
@@ -364,7 +367,7 @@ function renderStats() {
     stat('all', 'Peerů', ps.length) +
     stat('online', 'Online teď', `${online}<small>/ ${ps.filter(active).length} aktivních</small>`, online ? 'is-ok' : '') +
     stat('expiring', `Vyprší do ${EXPIRING_DAYS} dní`, exp, exp ? 'is-warn' : '') +
-    stat('inactive', `Bez spojení ${INACTIVE_DAYS}+ dní`, inact) +
+    stat('inactive', 'Nečinné', inact, inact ? 'is-warn' : '') +
     stat('', 'Přenos celkem ↓ / ↑', `${bytes(rx)}<small>/ ${bytes(tx)}</small>`) +
     stat('', 'Obsazené adresy', cap ? `${ps.length}<small>/ ${cap}</small>` : ps.length,
       cap && ps.length / cap > .9 ? 'is-bad' : '',
@@ -408,12 +411,16 @@ function expiryHtml(p) {
   if (d <= EXPIRING_DAYS) return `<span class="exp-soon" title="${escHtml(fmtDate(p.expires_at))}">za ${d} ${plural(d, 'den', 'dny', 'dní')}</span>`;
   return `<span class="t-mono" title="${escHtml(fmtDate(p.expires_at))}">${date}</span>`;
 }
-const stHtml = p => `<span class="st st-${state(p)}">${STATE_LABEL[state(p)]}</span>`;
+const stHtml = p => `<span class="st st-${state(p)}">${STATE_LABEL[state(p)]}</span>`
+  + (p.ip_conflict ? ` <span class="tag tag-bad" title="${escHtml(p.ip_conflict)}. Peer není ve WireGuardu nastavený, dokud se rozsah neopraví.">konflikt IP</span>` : '')
+  + (p.idle ? ' <span class="tag tag-none" title="Dlouho se nepřipojil (wireguard.idle_days)">nečinný</span>' : '');
+// lastSeen is the live handshake, or the last one the server remembers.
+const lastSeen = p => p.last_handshake || p.last_seen;
 
 function renderFilters() {
   $('filters').innerHTML = FILTERS.map(([k, label, fn]) => {
     const n = S.peers.filter(fn).length;
-    if (n === 0 && k !== 'all' && k !== S.filter && ['expiring', 'inactive', 'nokey'].includes(k)) return '';
+    if (n === 0 && k !== 'all' && k !== S.filter && ['expiring', 'inactive', 'conflict', 'nokey'].includes(k)) return '';
     return `<button class="filter" data-action="set-filter" data-filter="${k}" aria-pressed="${S.filter === k}">${label}<span class="n">${n}</span></button>`;
   }).join('');
 }
@@ -445,8 +452,8 @@ function renderPeers() {
   } else {
     body.innerHTML = pageList.map(p => {
       const sel = S.selected.has(p.id);
-      const hs = p.last_handshake
-        ? `<span title="${escHtml(fmtDate(p.last_handshake))}">${escHtml(ago(p.last_handshake))}</span>`
+      const hs = lastSeen(p)
+        ? `<span title="${escHtml(fmtDate(lastSeen(p)))}">${escHtml(ago(lastSeen(p)))}</span>`
         : '<span class="t-dim">nikdy</span>';
       const traffic = (p.rx_bytes || p.tx_bytes) ? `${bytes(p.rx_bytes)} <span class="t-dim">/</span> ${bytes(p.tx_bytes)}` : '<span class="t-dim">—</span>';
       return `<tr class="peer-row${sel ? ' is-selected' : ''}${active(p) ? '' : ' is-disabled'}" data-id="${escHtml(p.id)}">
@@ -514,6 +521,7 @@ function renderDrawer() {
   const canSend = p.has_private_key && active(p);
   const sendTitle = !active(p) ? 'Peer je vypnutý nebo prošlý' : 'Server nezná privátní klíč. Pošli odkaz.';
   $('drawer-body').innerHTML = `
+    ${p.ip_conflict ? `<p class="field-error" role="alert">${escHtml(p.ip_conflict)}. Peer není ve WireGuardu nastavený, dokud rozsah v peers.yaml neopravíš.</p>` : ''}
     <section class="sec">
       <h3>Spojení</h3>
       <dl class="kv">
@@ -532,7 +540,7 @@ function renderDrawer() {
         <button class="btn btn-primary btn-sm" data-action="gen-token" data-id="${id}"${active(p) ? '' : ` disabled title="${sendTitle}"`}>Vytvořit odkaz</button>
         <button class="btn btn-ghost btn-sm" data-action="open-email" data-id="${id}"${canSend ? '' : ` disabled title="${sendTitle}"`}>E-mail</button>
         <button class="btn btn-ghost btn-sm" data-action="open-threema" data-id="${id}"${canSend ? '' : ` disabled title="${sendTitle}"`}>Threema</button>
-        <button class="btn btn-ghost btn-sm" data-action="download-config" data-id="${id}"${p.has_private_key ? '' : ' disabled title="Server nezná privátní klíč"'}><svg aria-hidden="true"><use href="#i-down"/></svg>.conf</button>
+        <button class="btn btn-ghost btn-sm" data-action="download-config" data-id="${id}"${p.has_private_key ? '' : p.key_origin === 'client' ? ' title="Šablona bez privátního klíče: uživatel do ní doplní svůj vlastní"' : ' disabled title="Server nezná privátní klíč"'}><svg aria-hidden="true"><use href="#i-down"/></svg>${p.has_private_key ? '.conf' : p.key_origin === 'client' ? 'Šablona .conf' : '.conf'}</button>
       </div>
       <h3 class="tok-h">Vydané odkazy</h3>
       <ul class="tok-list" id="tok-list"><li class="muted">Načítám…</li></ul>
@@ -570,7 +578,7 @@ function updateDrawerLive() {
   if (!p) { d.close(); toast('Peer byl mezitím smazán.'); return; }
   const set = (k, html) => { const el = d.querySelector(`[data-live="${k}"]`); if (el) el.innerHTML = html; };
   set('state', stHtml(p));
-  set('hs', p.last_handshake ? `${escHtml(ago(p.last_handshake))} <span class="t-dim t-small">${escHtml(fmtDate(p.last_handshake))}</span>` : '<span class="muted">zatím nikdy</span>');
+  set('hs', lastSeen(p) ? `${escHtml(ago(lastSeen(p)))} <span class="t-dim t-small">${escHtml(fmtDate(lastSeen(p)))}</span>` : '<span class="muted">zatím nikdy</span>');
   set('ep', p.remote_endpoint ? escHtml(p.remote_endpoint) : '<span class="muted">—</span>');
   set('rx', bytes(p.rx_bytes));
   set('tx', bytes(p.tx_bytes));
@@ -609,7 +617,9 @@ async function downloadConfig(id) {
     const r = await api(peerPath(id, '/config'));
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || `Chyba ${r.status}`); }
     download(fileNameFrom(r, `${S.iface}-${p ? p.name : id}.conf`), await r.blob());
-    toast('Konfigurace stažena. Obsahuje privátní klíč, zacházej s ní opatrně.');
+    toast(p && !p.has_private_key && p.key_origin === 'client'
+      ? 'Šablona stažena. Uživatel do ní doplní svůj privátní klíč (řádek PrivateKey).'
+      : 'Konfigurace stažena. Obsahuje privátní klíč, zacházej s ní opatrně.');
   } catch (e) { if (errText(e)) toast(errText(e), true); }
 }
 

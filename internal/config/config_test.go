@@ -39,6 +39,8 @@ func TestLoadRequiresSecrets(t *testing.T) {
 		"bad nat iface":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nnat_interface = \"eth0; rm -rf /\"\n",
 		"placeholder api_key":  "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + strings.Repeat("a", 40) + "\"\n",
 		"spaces master_secret": "[server]\nmaster_secret = \"" + strings.Repeat(" ", 40) + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
+		"bad idle days":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_days = -1\n",
+		"bad idle action":      "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_action = \"delete\"\n",
 		"bad threema key":      "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[threema]\nprivate_key = \"xyz\"\n",
 	}
 	for name, body := range cases {
@@ -60,5 +62,12 @@ func TestLoadValid(t *testing.T) {
 	}
 	if cfg.WG.Monitor() != 30*time.Second {
 		t.Errorf("Monitor = %s", cfg.WG.Monitor())
+	}
+	if cfg.WG.IdleAfter() != 60*24*time.Hour || cfg.WG.IdleDisable() {
+		t.Errorf("idle defaults: %s disable=%v", cfg.WG.IdleAfter(), cfg.WG.IdleDisable())
+	}
+	cfg, err = Load(writeCfg(t, "[server]\nmaster_secret = \""+goodSecret+"\"\n[auth]\napi_key = \""+goodKey+"\"\n[wireguard]\nidle_days = 0\nidle_action = \"disable\"\n"))
+	if err != nil || cfg.WG.IdleAfter() != 0 || cfg.WG.IdleDisable() {
+		t.Errorf("idle off: %v %s disable=%v", err, cfg.WG.IdleAfter(), cfg.WG.IdleDisable())
 	}
 }

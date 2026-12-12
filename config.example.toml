@@ -55,6 +55,12 @@ monitor_interval = "30s"
 # Výchozí platnost jednorázových odkazů (1h–720h), platí i pro e-mail a Threemu
 default_token_ttl = "24h"
 
+# Nečinní peery: aktivní peer, který se nepřipojil idle_days dní (nebo se od vytvoření
+# nepřipojil vůbec), se ve web UI a v `wgmanage peer list` označí jako nečinný.
+# idle_action = "disable" ho navíc automaticky vypne (jako po expiraci). 0 = vypnuto.
+idle_days = 60
+idle_action = "mark"
+
 # Odchozí síťové rozhraní pro NAT (MASQUERADE). Použije ho jen `sudo wgmanage interface setup`
 # při vytvoření NOVÉHO <iface>.conf (vlastní ho root) — služba sama do /etc/wireguard nezapisuje.
 # Prázdné = bez NAT pravidel.
