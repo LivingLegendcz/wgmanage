@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -186,9 +189,34 @@ func (s *Server) fillPeer(ev *audit.Event) {
 	}
 }
 
+// Limits for auth.failed audit entries. Each failed login from anyone who
+// can reach the admin listener adds a fsynced line to the audit log, so the
+// size of a line and the number of lines per minute are capped; failures
+// above the cap are only logged to the journal.
+const (
+	authFailedMaxPath      = 256
+	authFailedPerClientMin = 10
+	authFailedGlobalMin    = 120
+)
+
+// truncatePath shortens p to at most max bytes without splitting a UTF-8
+// sequence, marking a cut with "…".
+func truncatePath(p string, max int) string {
+	if len(p) <= max {
+		return p
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(p[cut]) {
+		cut--
+	}
+	return p[:cut] + "…"
+}
+
 // auditAuthFailures records rejected admin API logins. It must wrap
 // BearerAuth so that it sees the 401.
 func (s *Server) auditAuthFailures(next http.Handler) http.Handler {
+	perClient := newSlidingWindow(authFailedPerClientMin, time.Minute)
+	global := newSlidingWindow(authFailedGlobalMin, time.Minute)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.o.Audit == nil {
 			next.ServeHTTP(w, r)
@@ -196,16 +224,24 @@ func (s *Server) auditAuthFailures(next http.Handler) http.Handler {
 		}
 		cw := &captureWriter{ResponseWriter: w}
 		next.ServeHTTP(cw, r)
-		if cw.status == http.StatusUnauthorized {
-			_ = s.o.Audit.Record(audit.Event{
-				Actor:     "anonymous",
-				IP:        clientIP(r),
-				RequestID: middleware.GetReqID(r.Context()),
-				Action:    "auth.failed",
-				Outcome:   audit.Denied,
-				Details:   map[string]any{"method": r.Method, "path": r.URL.Path},
-			})
+		if cw.status != http.StatusUnauthorized {
+			return
 		}
+		ip := clientIP(r)
+		now := time.Now()
+		if !perClient.allow(rateKey(ip), now) || !global.allow("*", now) {
+			slog.Warn("audit: auth.failed not recorded (limit reached)", "ip", ip, "method", r.Method,
+				"path", truncatePath(r.URL.Path, authFailedMaxPath))
+			return
+		}
+		_ = s.o.Audit.Record(audit.Event{
+			Actor:     "anonymous",
+			IP:        ip,
+			RequestID: middleware.GetReqID(r.Context()),
+			Action:    "auth.failed",
+			Outcome:   audit.Denied,
+			Details:   map[string]any{"method": r.Method, "path": truncatePath(r.URL.Path, authFailedMaxPath)},
+		})
 	})
 }
 
