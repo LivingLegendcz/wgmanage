@@ -231,9 +231,11 @@ Kernel aktualizuje běžící služba (sleduje `peers.yaml`).
 ```bash
 # Správa peerů
 wgmanage peer list    [--interface wg0]
-wgmanage peer add     --name "martin-laptop" --interface wg0 [--notes "..."] [--public-key <base64>]
+wgmanage peer add     --name "martin-laptop" --interface wg0 [--notes "..."] [--public-key <base64>] \
+                      [--route-mode full|full_nokill|full_lan|split|custom] [--routes 192.168.1.0/24]
+wgmanage peer route-modes                             # režimy směrování a jak se chovají
 wgmanage peer template --peer <uuid> --interface wg0   # šablona .conf pro peera s vlastním klíčem
-wgmanage peer patch   --peer <uuid> --interface wg0 --name "nové jméno"
+wgmanage peer patch   --peer <uuid> --interface wg0 --name "nové jméno" [--route-mode split --routes ...]
 wgmanage peer disable --peer <uuid> --interface wg0
 wgmanage peer enable  --peer <uuid> --interface wg0
 wgmanage peer delete  --peer <uuid> --interface wg0
@@ -267,13 +269,14 @@ Všechny admin endpointy vyžadují: `Authorization: Bearer <api_key>`
 GET    /api/v1/interfaces
 POST   /api/v1/interfaces
 GET    /api/v1/interfaces/{iface}
+PATCH  /api/v1/interfaces/{iface}                  # dns, route_mode, routes (výchozí směrování klientů)
 GET    /api/v1/interfaces/{iface}/status           # live stats z kernelu
 
 # Peers
 GET    /api/v1/interfaces/{iface}/peers
-POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta)
+POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta; route_mode, routes)
 GET    /api/v1/interfaces/{iface}/peers/{id}
-PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled
+PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes
 DELETE /api/v1/interfaces/{iface}/peers/{id}
 POST   /api/v1/interfaces/{iface}/peers/{id}/enable
 POST   /api/v1/interfaces/{iface}/peers/{id}/disable
@@ -288,6 +291,7 @@ GET    /api/v1/interfaces/{iface}/peers/{id}/tokens
 DELETE /api/v1/tokens/{id}                                 # revokovat token (ID z create/list)
 
 # Systém
+GET    /api/v1/route-modes       # režimy směrování s vysvětlením chování
 GET    /api/v1/audit?limit=200   # audit log (nejnovější první) + výsledek ověření řetězce
 GET    /api/v1/backup    # ZIP záloha (peers.yaml + peers-secrets.yaml + audit.jsonl)
 GET    /healthz          # liveness check (bez auth)
@@ -308,7 +312,8 @@ Přístupný na `https://10.10.0.1` (přes VPN tunel). Přihlášení přes API 
 | Funkce | Popis |
 |---|---|
 | Tabulka peerů | Live status online/offline, platnost, RX/TX, indikátor klíče 🔑/⚠ |
-| Přidat peera | Jméno, poznámka, platnost (checkbox neomezeně) |
+| Přidat peera | Jméno, poznámka, platnost, režim směrování s vysvětlením chování |
+| Nastavení klientů | DNS a výchozí směrování interface |
 | Editovat peera | Přejmenovat, upravit poznámku, změnit platnost, rotovat klíče |
 | 🔗 Odkaz | Jednorázový HTTPS claim link (24h) — klíče si uživatel vygeneruje v prohlížeči, pak naskenuje QR nebo stáhne `.conf` |
 | Audit log | Záložka se všemi změnami a stavem hash řetězce |
@@ -316,6 +321,25 @@ Přístupný na `https://10.10.0.1` (přes VPN tunel). Přihlášení přes API 
 | 🔒 Threema | Odeslat claim link na Threema ID uživatele |
 | Zakázat / Smazat | Okamžité odpojení z kernelu, nevratné smazání klíčů |
 | Záloha | Stáhnout ZIP se všemi daty |
+
+## Směrování provozu klienta (route mode)
+
+Režim určuje řádek `AllowedIPs` v konfiguraci klienta, tedy co klient posílá do tunelu. Na serveru se nic nemění.
+Výchozí režim se nastaví u interface (web UI: „Nastavení klientů“), každý peer ho může přepsat.
+Změna platí pro nově stažené konfigurace: kdo už `.conf` má, musí si stáhnout novou.
+
+| Režim | AllowedIPs | Chování |
+|---|---|---|
+| `full` (výchozí) | `0.0.0.0/0, ::/0` | Všechno přes VPN. Windows zapne kill switch („Block untunneled traffic“), blokuje i LAN. |
+| `full_nokill` | `0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1` | Všechno přes VPN, ale bez kill switche: LAN zůstane dostupná, po vypnutí tunelu jde provoz napřímo. |
+| `full_lan` | internet bez soukromých rozsahů | Internet přes VPN, 10/8, 172.16/12, 192.168/16, link-local a multicast napřímo. Podsíť VPN a zadané sítě vždy přes VPN. |
+| `split` | podsíť VPN + sítě | Jen VPN, sítě u interface a peera a sítě za ostatními peery (site-to-site). Internet napřímo. |
+| `custom` | přesně `routes` peera | Jen zadané sítě. |
+
+Podrobný popis (výpadek spojení, platformy, NAT, DNS) ukazuje web UI u volby režimu a `wgmanage peer route-modes`;
+režim se zapíše i jako komentář do vygenerovaného `.conf`.
+Plné režimy (`full*`) potřebují na serveru NAT (`nat_interface`). Android má skutečný kill switch v systému
+(Trvalá VPN + Blokovat připojení bez VPN).
 
 ## Bezpečnost
 

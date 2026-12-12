@@ -91,6 +91,7 @@ input:hover, select:hover, textarea:hover { border-color: var(--ink-3); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
 input[disabled] { opacity: .5; }
 input[type="checkbox"] { width: 15px; height: 15px; min-height: 0; accent-color: var(--primary); cursor: pointer; }
+input[type="radio"] { width: 15px; height: 15px; min-height: 0; padding: 0; accent-color: var(--primary); cursor: pointer; }
 textarea { resize: vertical; }
 select { width: auto; padding-right: 26px; }
 .uppercase { text-transform: uppercase; }
@@ -369,3 +370,20 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
   .topbar, .toolbar, .bulkbar, .pager, .col-check, .col-actions, .iface-bar > .btn { display: none !important; }
   body { background: #fff; }
 }
+
+/* Route mode picker */
+.route-opts { display: grid; gap: 6px; }
+.route-opt { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; font-weight: 400; }
+.field .route-opt { display: flex; margin-bottom: 0; color: var(--ink); font-size: 13px; font-weight: 400; }
+.route-opt:hover { border-color: var(--ink-3); }
+.route-opt:has(input:checked) { border-color: var(--ink-2); background: var(--sunk); }
+.route-opt input { margin-top: 3px; flex: none; }
+.route-opt strong { display: block; font-weight: 600; font-size: 13px; }
+.route-opt small { display: block; font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.route-details { margin: 10px 0 8px; padding: 10px 12px; background: var(--sunk); border: 1px solid var(--line-soft); border-radius: var(--r); font-size: 12.5px; color: var(--ink-2); }
+.route-details:empty { display: none; }
+.route-details-h { font-weight: 600; margin-bottom: 4px; }
+.route-details ul { margin: 0 0 0 18px; }
+.route-details li { margin: 2px 0; }
+.route-routes-wrap { margin-top: 8px; }
+.iface-head #iface-edit-btn { margin-left: auto; align-self: flex-start; }

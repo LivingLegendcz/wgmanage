@@ -369,6 +369,12 @@ func peerCmd() *cobra.Command {
 			if err := validate.PeerName(name); err != nil {
 				return err
 			}
+			routeMode, _ := cmd.Flags().GetString("route-mode")
+			routesArg, _ := cmd.Flags().GetString("routes")
+			routes, err := cliRoutes(routeMode, routesArg)
+			if err != nil {
+				return err
+			}
 			d, err := loadDeps()
 			if err != nil {
 				return err
@@ -406,6 +412,8 @@ func peerCmd() *cobra.Command {
 				CreatedAt: time.Now().UTC(),
 				Notes:     notes,
 				KeyOrigin: keyOrigin,
+				RouteMode: routeMode,
+				Routes:    routes,
 			}
 			if err := d.secrets.Set(peer.ID, &model.Secret{PrivateKey: kp.PrivateKey, PresharedKey: kp.PresharedKey}); err != nil {
 				return err
@@ -422,8 +430,8 @@ func peerCmd() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "⚠ Zápis %s selhal: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
 			d.audit("peer.create", iface, peer.ID, peer.Name, map[string]any{"allowed_ips": peer.AllowedIPs, "public_key": peer.PublicKey})
-			fmt.Printf("✓ Peer přidán\n  ID:         %s\n  Jméno:      %s\n  IP:         %s\n  Public key: %s\n",
-				peer.ID, peer.Name, peer.AllowedIPs, peer.PublicKey)
+			fmt.Printf("✓ Peer přidán\n  ID:         %s\n  Jméno:      %s\n  IP:         %s\n  Public key: %s\n  Směrování:  %s\n",
+				peer.ID, peer.Name, peer.AllowedIPs, peer.PublicKey, pf.Interfaces[iface].EffectiveRouteMode(&peer).Info().Label)
 			if keyOrigin == model.KeyOriginClient {
 				fmt.Printf("  Privátní klíč zná jen zařízení. Šablonu konfigurace (doplní se do ní vlastní\n  privátní klíč) vypíše: wgmanage peer template --peer %s -i %s\n", peer.ID, iface)
 			}
@@ -434,13 +442,56 @@ func peerCmd() *cobra.Command {
 	addCmd.Flags().StringP("interface", "i", "wg0", "WireGuard interface")
 	addCmd.Flags().String("notes", "", "Poznámka")
 	addCmd.Flags().String("public-key", "", "Veřejný klíč, který si zařízení vygenerovalo samo (server pak nezná privátní klíč)")
+	addRouteFlags(addCmd)
 
 	disableCmd := peerToggleCmd("disable", false)
 	enableCmd := peerToggleCmd("enable", true)
 	deleteCmd := peerDeleteCmd()
 	patchCmd := peerPatchCmd()
-	cmd.AddCommand(listCmd, addCmd, disableCmd, enableCmd, deleteCmd, patchCmd, peerTemplateCmd())
+	cmd.AddCommand(listCmd, addCmd, disableCmd, enableCmd, deleteCmd, patchCmd, peerTemplateCmd(), routeModesCmd())
 	return cmd
+}
+
+// addRouteFlags adds --route-mode and --routes to a peer command.
+func addRouteFlags(c *cobra.Command) {
+	c.Flags().String("route-mode", "", "Co klient posílá do VPN: full, full_nokill, full_lan, split, custom (prázdné = výchozí interface). Vysvětlení: wgmanage peer route-modes")
+	c.Flags().String("routes", "", "Sítě (CIDR, oddělené čárkou) navíc pro split/full_lan, nebo celý výčet pro custom")
+}
+
+// cliRoutes validates a route mode and routes from the command line.
+func cliRoutes(mode, routes string) (string, error) {
+	if err := model.ValidateRouteMode(mode); err != nil {
+		return "", err
+	}
+	norm, err := model.NormalizeRoutes(routes)
+	if err != nil {
+		return "", fmt.Errorf("--routes: %w", err)
+	}
+	if model.RouteMode(mode) == model.RouteCustom && norm == "" {
+		return "", fmt.Errorf("--route-mode custom potřebuje alespoň jednu síť v --routes")
+	}
+	return norm, nil
+}
+
+func routeModesCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "route-modes",
+		Short: "Vypsat režimy směrování klientského configu a jak se chovají",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, i := range model.AllRouteModeInfo() {
+				def := ""
+				if i.Mode == model.DefaultRouteMode {
+					def = " (výchozí)"
+				}
+				fmt.Printf("%s%s: %s\n  %s\n", i.Mode, def, i.Label, i.Summary)
+				for _, d := range i.Details {
+					fmt.Printf("  • %s\n", d)
+				}
+				fmt.Println()
+			}
+			return nil
+		},
+	}
 }
 
 func peerToggleCmd(name string, enable bool) *cobra.Command {
@@ -591,7 +642,7 @@ func peerDeleteCmd() *cobra.Command {
 func peerPatchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "patch",
-		Short: "Upravit jméno nebo poznámku peera",
+		Short: "Upravit jméno, poznámku nebo směrování peera",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			peerID, _ := cmd.Flags().GetString("peer")
 			iface, _ := cmd.Flags().GetString("interface")
@@ -605,6 +656,15 @@ func peerPatchCmd() *cobra.Command {
 					return err
 				}
 			}
+			routeMode, _ := cmd.Flags().GetString("route-mode")
+			routesArg, _ := cmd.Flags().GetString("routes")
+			if err := model.ValidateRouteMode(routeMode); err != nil {
+				return err
+			}
+			routes, err := model.NormalizeRoutes(routesArg)
+			if err != nil {
+				return fmt.Errorf("--routes: %w", err)
+			}
 			d, err := loadDeps()
 			if err != nil {
 				return err
@@ -617,7 +677,16 @@ func peerPatchCmd() *cobra.Command {
 				if cmd.Flags().Changed("notes") {
 					p.Notes = notes
 				}
-				fmt.Printf("✓ Peer %s upraven: name=%q notes=%q\n", peerID, p.Name, p.Notes)
+				if cmd.Flags().Changed("route-mode") {
+					p.RouteMode = routeMode
+				}
+				if cmd.Flags().Changed("routes") {
+					p.Routes = routes
+				}
+				if model.RouteMode(p.RouteMode) == model.RouteCustom && p.Routes == "" {
+					return fmt.Errorf("--route-mode custom potřebuje alespoň jednu síť v --routes")
+				}
+				fmt.Printf("✓ Peer %s upraven: name=%q notes=%q route_mode=%q routes=%q\n", peerID, p.Name, p.Notes, p.RouteMode, p.Routes)
 				return nil
 			}); err != nil {
 				return err
@@ -628,6 +697,12 @@ func peerPatchCmd() *cobra.Command {
 			}
 			if cmd.Flags().Changed("notes") {
 				details["notes"] = notes
+			}
+			if cmd.Flags().Changed("route-mode") {
+				details["route_mode"] = routeMode
+			}
+			if cmd.Flags().Changed("routes") {
+				details["routes"] = routes
 			}
 			d.audit("peer.update", iface, peerID, "", details)
 			// The peer name appears as a comment in the peers file.
@@ -641,6 +716,7 @@ func peerPatchCmd() *cobra.Command {
 	cmd.Flags().StringP("interface", "i", "wg0", "Interface")
 	cmd.Flags().String("name", "", "Nové jméno peera")
 	cmd.Flags().String("notes", "", "Nová poznámka")
+	addRouteFlags(cmd)
 	return cmd
 }
 

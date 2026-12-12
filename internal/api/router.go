@@ -132,14 +132,16 @@ func (s *Server) Handler() http.Handler {
 
 	r.With(adminMiddleware...).Route("/api/v1", func(r chi.Router) {
 		r.Get("/interfaces", ih.List)
-		r.With(a("interface.create", []string{"name", "subnet", "listen_port", "endpoint", "dns"})).Post("/interfaces", ih.Add)
+		r.With(a("interface.create", []string{"name", "subnet", "listen_port", "endpoint", "dns", "route_mode", "routes"})).Post("/interfaces", ih.Add)
 		r.Get("/interfaces/{iface}", ih.Get)
+		r.With(a("interface.update", []string{"dns", "route_mode", "routes"})).Patch("/interfaces/{iface}", ih.Patch)
+		r.Get("/route-modes", RouteModes)
 		r.Get("/interfaces/{iface}/status", ih.Status)
 
 		r.Get("/interfaces/{iface}/peers", ph.List)
-		r.With(a("peer.create", []string{"name", "expires_at", "public_key"}, []string{"id", "allowed_ips", "public_key"})).Post("/interfaces/{iface}/peers", ph.Add)
+		r.With(a("peer.create", []string{"name", "expires_at", "public_key", "route_mode", "routes"}, []string{"id", "allowed_ips", "public_key"})).Post("/interfaces/{iface}/peers", ph.Add)
 		r.Get("/interfaces/{iface}/peers/{peer}", ph.Get)
-		r.With(a("peer.update", []string{"name", "enabled", "notes", "expires_at"})).Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
+		r.With(a("peer.update", []string{"name", "enabled", "notes", "expires_at", "route_mode", "routes"})).Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
 		r.With(a("peer.delete")).Delete("/interfaces/{iface}/peers/{peer}", ph.Delete)
 		r.With(a("peer.enable")).Post("/interfaces/{iface}/peers/{peer}/enable", ph.Enable)
 		r.With(a("peer.disable")).Post("/interfaces/{iface}/peers/{peer}/disable", ph.Disable)
