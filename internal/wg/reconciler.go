@@ -30,6 +30,9 @@ type Reconciler struct {
 	// peers.yaml; peers configured by hand (site-to-site peers in the
 	// root-owned wg0.conf) are left alone.
 	managed map[string]map[string]bool
+	// savedManaged holds, per interface, the content last written to the
+	// managed-keys file (see ManagedKeysPath), to skip identical writes.
+	savedManaged map[string]string
 	// foreign holds, per interface, the kernel peers wgmanage does not
 	// manage (as seen at the last reconcile). Managed peers that overlap
 	// their AllowedIPs are never configured, so a hand-written site-to-site
@@ -44,10 +47,11 @@ type Reconciler struct {
 func NewReconciler(mgr ManagerIface, peers *store.PeerStore, secrets *store.SecretStore, wgCfgDir string) *Reconciler {
 	return &Reconciler{
 		mgr: mgr, peers: peers, secrets: secrets, wgCfgDir: wgCfgDir,
-		dataDir: filepath.Dir(peers.Path()),
-		managed: map[string]map[string]bool{},
-		foreign: map[string][]model.Peer{},
-		now:     time.Now,
+		dataDir:      filepath.Dir(peers.Path()),
+		managed:      map[string]map[string]bool{},
+		savedManaged: map[string]string{},
+		foreign:      map[string][]model.Peer{},
+		now:          time.Now,
 	}
 }
 
@@ -110,18 +114,50 @@ func (r *Reconciler) IPConflicts(ifaceName string, iface *model.Interface) map[s
 }
 
 // rememberManaged records the declared keys of iface. On first use the keys
-// from the existing peers file are included too: a peer deleted from
-// peers.yaml while the service was down is still known as managed.
+// from the existing peers file and from the managed-keys file are included
+// too: a peer deleted from peers.yaml while the service was down, or whose
+// removal from the kernel failed before a restart, is still known as managed
+// and is removed by the next reconcile.
 func (r *Reconciler) rememberManaged(ifaceName string, iface *model.Interface) map[string]bool {
 	m, ok := r.managed[ifaceName]
 	if !ok {
 		m = ReadPeersFileKeys(PeersFilePath(r.dataDir, ifaceName))
+		for k := range ReadPeersFileKeys(ManagedKeysPath(r.dataDir, ifaceName)) {
+			m[k] = true
+		}
 		r.managed[ifaceName] = m
 	}
 	for _, p := range iface.Peers {
 		m[p.PublicKey] = true
 	}
+	r.saveManaged(ifaceName, m)
 	return m
+}
+
+// saveManaged persists the managed keys of an interface, so that a key that
+// disappears from the peers file before it is removed from the kernel is not
+// forgotten across a restart. Errors are logged: the in-memory set still
+// works until the next restart.
+func (r *Reconciler) saveManaged(ifaceName string, m map[string]bool) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	b.WriteString("# Public keys wgmanage manages on this interface (generated, do not edit).\n")
+	for _, k := range keys {
+		b.WriteString("PublicKey = " + k + "\n")
+	}
+	data := b.String()
+	if r.savedManaged[ifaceName] == data {
+		return
+	}
+	if err := WriteManagedKeys(r.dataDir, ifaceName, []byte(data)); err != nil {
+		slog.Error("save managed keys", "iface", ifaceName, "err", err)
+		return
+	}
+	r.savedManaged[ifaceName] = data
 }
 
 func normalizePrefixes(list []string) []string {
@@ -229,6 +265,7 @@ func (r *Reconciler) reconcileInterface(ifaceName string, iface *model.Interface
 			delete(managed, k)
 		}
 	}
+	r.saveManaged(ifaceName, managed)
 	return errors.Join(errs...)
 }
 
