@@ -81,7 +81,9 @@ func (s *Server) mountClaim(r chi.Router) {
 	claimAudit := func(action string) func(http.Handler) http.Handler {
 		return s.audited(auditSpec{action: action, actor: actorClaim})
 	}
-	r.With(GlobalRateLimit(600), RateLimit(20)).Route("/claim", func(r chi.Router) {
+	// The per-client limit runs first, so requests that it rejects do not
+	// use up the shared budget and one client cannot block every claim link.
+	r.With(RateLimit(20), GlobalRateLimit(600)).Route("/claim", func(r chi.Router) {
 		r.Get("/{token}", th.ClaimPage)
 		r.With(claimAudit("claim.server_keys")).Post("/{token}", th.ClaimConfirm)
 		r.With(claimAudit("claim.download")).Get("/{token}/download", th.ClaimDownload)

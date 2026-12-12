@@ -26,10 +26,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/gofrs/flock"
+	"github.com/LivingLegendcz/wgmanage/internal/safefile"
 	"golang.org/x/crypto/hkdf"
 )
 
@@ -177,22 +176,27 @@ func (l *Log) append(e *Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	lockPath := l.path + ".lock"
-	lock := flock.New(lockPath)
+	// The log lives in the service-owned data directory while the CLI runs
+	// as root: open the lock and the log without following links, and chown
+	// only files that this call created (see package safefile).
+	dir := filepath.Dir(l.path)
+	lock := safefile.NewLock(l.path+".lock", dir)
 	if err := lock.Lock(); err != nil {
 		return fmt.Errorf("lock audit log: %w", err)
 	}
 	defer lock.Unlock()
-	matchDirOwner(lockPath)
 
-	_, statErr := os.Stat(l.path)
-	f, err := os.OpenFile(l.path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
+	f, created, err := safefile.Open(l.path, os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
 		return fmt.Errorf("open audit log: %w", err)
 	}
 	defer f.Close()
-	if os.IsNotExist(statErr) {
-		matchDirOwner(l.path)
+	if created {
+		// Without this a log first written by the CLI (root) could not be
+		// appended to by the service.
+		if err := safefile.ChownToDirOwner(f, dir); err != nil {
+			return fmt.Errorf("audit log owner: %w", err)
+		}
 	}
 
 	last, err := lastEntry(f)
@@ -217,23 +221,6 @@ func (l *Log) append(e *Entry) error {
 		return fmt.Errorf("write audit log: %w", err)
 	}
 	return f.Sync()
-}
-
-// matchDirOwner gives a freshly created file the owner of its directory.
-// The CLI usually runs as root while the service runs as the wgmanage user;
-// without this a log first written by the CLI could not be appended to by
-// the service.
-func matchDirOwner(path string) {
-	if os.Geteuid() != 0 {
-		return
-	}
-	fi, err := os.Stat(filepath.Dir(path))
-	if err != nil {
-		return
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		_ = os.Chown(path, int(st.Uid), int(st.Gid))
-	}
 }
 
 // lastEntry returns the last complete entry of f, or nil for an empty file.

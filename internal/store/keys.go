@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/gofrs/flock"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 )
 
@@ -34,7 +33,7 @@ func (s *PeerStore) ReplacePeerKey(ifaceName, peerID, pub, origin string) (befor
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lock := flock.New(s.path + ".lock")
+	lock := newLock(s.path)
 	if err := lock.Lock(); err != nil {
 		return before, after, fmt.Errorf("lock peers.yaml: %w", err)
 	}
