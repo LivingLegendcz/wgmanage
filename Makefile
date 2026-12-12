@@ -50,6 +50,12 @@ install: build
 	# left root-owned files behind when the CLI was run as root)
 	install -d -m750 -o wgmanage -g wgmanage /var/lib/wgmanage
 	chown -R wgmanage:wgmanage /var/lib/wgmanage
+	# SELinux (RHEL/Fedora): wg-quick runs as wireguard_t and must read
+	# /var/lib/wgmanage/<iface>.peers. The module labels the data dir and
+	# allows exactly that. Skipped without SELinux (Debian, Ubuntu).
+	if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then \
+		semodule -i selinux/wgmanage.cil && restorecon -R /var/lib/wgmanage && echo "✓ SELinux modul wgmanage"; \
+	fi
 	# WireGuard config dir: root only. The service never writes here; wg-quick
 	# loads the peers from /var/lib/wgmanage/<iface>.peers via `wg addconf`.
 	install -d -m700 -o root -g root /etc/wireguard
@@ -78,6 +84,10 @@ uninstall:
 	rm -f /usr/local/bin/$(BINARY)
 	rm -f /etc/systemd/system/wgmanage.service
 	systemctl daemon-reload
+	# SELinux module: data stay, so relabel them back to the default type
+	if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && semodule -l | grep -qx wgmanage; then \
+		semodule -r wgmanage && { restorecon -R /var/lib/wgmanage 2>/dev/null || true; }; \
+	fi
 	@echo "✓ wgmanage odinstalován (data v /var/lib/wgmanage zachována)"
 
 clean:

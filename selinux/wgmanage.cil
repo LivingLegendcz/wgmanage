@@ -1,0 +1,31 @@
+; SELinux policy module for wgmanage (RHEL, Fedora, Rocky, Alma, ...).
+;
+; wg-quick runs in the domain wireguard_t and loads the peers managed by
+; wgmanage with `PostUp = wg addconf %i /var/lib/wgmanage/<iface>.peers`.
+; Those files are 600 wgmanage:wgmanage in a 750 directory, so root inside
+; wg-quick needs dac_read_search, and wireguard_t may not read var_lib_t.
+; Without this module wg-quick@wg0 fails with "fopen: Permission denied".
+;
+; The data dir gets its own type, so wireguard_t can read exactly that and
+; nothing else under /var/lib. The rules for wireguard_t are optional: on a
+; policy without a WireGuard domain the module still installs (type and
+; labels only) and grants nothing.
+;
+; Install:  semodule -i selinux/wgmanage.cil && restorecon -R /var/lib/wgmanage
+; Remove:   semodule -r wgmanage && restorecon -R /var/lib/wgmanage
+; Other data_dir:  semanage fcontext -a -e /var/lib/wgmanage /srv/wgmanage
+
+(type wgmanage_var_lib_t)
+(roletype object_r wgmanage_var_lib_t)
+(typeattributeset file_type (wgmanage_var_lib_t))
+(typeattributeset non_security_file_type (wgmanage_var_lib_t))
+(typeattributeset non_auth_file_type (wgmanage_var_lib_t))
+
+(filecon "/var/lib/wgmanage(/.*)?" any (system_u object_r wgmanage_var_lib_t ((s0) (s0))))
+
+(optional wgmanage_wireguard
+	(allow wireguard_t self (capability (dac_read_search)))
+	(allow wireguard_t var_lib_t (dir (getattr search)))
+	(allow wireguard_t wgmanage_var_lib_t (dir (getattr search open read)))
+	(allow wireguard_t wgmanage_var_lib_t (file (getattr open read)))
+)

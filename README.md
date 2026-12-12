@@ -60,6 +60,7 @@ wgmanage nechává být a reconciler je z kernelu neodebírá.
 ```bash
 # 1. Závislosti
 sudo apt install wireguard wireguard-tools golang-go
+# RHEL/Fedora: sudo dnf install wireguard-tools golang make git  (viz RHEL, Fedora níže)
 
 # 2. Build
 git clone https://github.com/LivingLegendcz/wgmanage && cd wgmanage
@@ -71,6 +72,7 @@ sudo make install
 # → /etc/wgmanage/config.toml  (z config.example.toml)
 # → /var/lib/wgmanage/
 # → /etc/systemd/system/wgmanage.service
+# → SELinux modul wgmanage (jen se zapnutým SELinuxem)
 
 # 4. Konfigurace
 sudo wgmanage apikey generate-secret   # → master_secret do config.toml
@@ -85,6 +87,41 @@ sudo systemctl enable --now wg-quick@wg0
 
 Nový interface vytvořený přes API (`POST /api/v1/interfaces`) potřebuje jednorázově root:
 `sudo wgmanage interface setup -i wg1 && sudo systemctl enable --now wg-quick@wg1` (odpověď API ten příkaz vrací).
+
+### RHEL, Fedora, Rocky, Alma (SELinux, firewalld)
+
+**SELinux.** `wg-quick` tu běží v doméně `wireguard_t`. Soubor s peery `/var/lib/wgmanage/wg0.peers` (600, vlastník
+`wgmanage`) přečíst nesmí, takže `PostUp = wg addconf …` skončí `fopen: Permission denied` a `wg-quick@wg0` nenastartuje.
+V audit logu je pak `denied { dac_read_search }` pro `comm="wg"`. `sudo make install` proto se zapnutým SELinuxem nainstaluje
+modul [`selinux/wgmanage.cil`](selinux/wgmanage.cil):
+
+- `data_dir` dostane vlastní typ `wgmanage_var_lib_t` (značení `/var/lib/wgmanage(/.*)?` je součástí modulu),
+- `wireguard_t` smí tento adresář jen číst, zbytek `/var/lib` mu zůstane zavřený,
+- pravidla pro `wireguard_t` jsou v bloku `optional`: na systému bez politiky pro WireGuard se modul nainstaluje, jen nic nepovolí.
+
+```bash
+sudo semodule -i selinux/wgmanage.cil && sudo restorecon -R /var/lib/wgmanage   # ruční instalace (dělá ji make install)
+semodule -l | grep wgmanage
+ls -Z /var/lib/wgmanage/wg0.peers                   # …:wgmanage_var_lib_t:s0
+sudo ausearch -m avc -ts recent -c wg               # žádné zamítnutí
+```
+
+Jiný `data_dir` potřebuje stejné značení: `sudo semanage fcontext -a -e /var/lib/wgmanage /srv/wgmanage && sudo restorecon -R /srv/wgmanage`.
+
+**firewalld.** NAT a forwarding nastav ve firewalld a `nat_interface` nech prázdné (pravidla iptables z `PostUp` by žila
+mimo firewalld). Rozhraní `wg0` bez vlastní zóny spadá do výchozí zóny (`public`), takže admin UI na `10.10.0.1:443` je
+potřeba povolit, a to jen pro admin peery:
+
+```bash
+sudo firewall-cmd --permanent --add-service=wireguard          # UDP 51820
+sudo firewall-cmd --permanent --add-masquerade                 # klienti s AllowedIPs 0.0.0.0/0 ven do internetu
+sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=10.10.0.2/32 destination address=10.10.0.1/32 port port=443 protocol=tcp accept'
+sudo firewall-cmd --reload
+```
+
+Rich rules drž ve shodě s `allowed_admin_cidrs`.
+
+**sudo.** `secure_path` neobsahuje `/usr/local/bin`, CLI pod sudo spouštěj s cestou: `sudo /usr/local/bin/wgmanage …`.
 
 ## Konfigurace
 
@@ -328,6 +365,7 @@ Každá změna přes API, CLI i claim odkaz (vytvoření, úprava, zapnutí/vypn
 | Claim tokeny | HMAC-SHA256 + nonce, jednorázové (QR i soubor jen v jedné POST odpovědi), TTL 1h–30 dní, na disku jen SHA-256 hash, v logu maskované; rotace klíčů, vypnutí, expirace i smazání peera vydané odkazy zneplatní |
 | Konfigurace WG | Validace jména interface, DNS, endpointu i jména peera, IPv6 zóny (`%…`) odmítnuté; každá hodnota se těsně před zápisem kontroluje na řídicí znaky, `#`, `[`, `%`; fuzz testy |
 | Hranice root/služba | Služba zapisuje jen `data_dir/<iface>.peers` (formát `wg setconf`, žádné hooky); `wg0.conf` vlastní root, `/etc/wireguard` je 700 |
+| SELinux (RHEL/Fedora) | Modul `wgmanage`: `wg-quick` (`wireguard_t`) smí číst jen `data_dir` (`wgmanage_var_lib_t`), nic dalšího v `/var/lib` |
 | Expirace | Prošlý peer se nedostane do kernelu ani do `wg0.peers`, nejde znovu zapnout a jeho odkazy nefungují (i když je interface dole) |
 | HTTP server | Timeouty (slowloris), limit těla 64 KB, graceful shutdown na SIGTERM, `X-Forwarded-For` se ignoruje |
 | Soubory | Atomic write (tmp + fsync + rename + fsync adresáře), `peers-secrets.yaml` perm 600, při běhu pod rootem vlastník = vlastník data_dir |
@@ -485,6 +523,8 @@ internal/
     selfsigned.go           Self-signed certifikát (přegenerování při změně IP, práva klíče)
   web/
     static/index.html       Embedded HTMX admin dashboard
+selinux/
+  wgmanage.cil              SELinux modul pro RHEL/Fedora (wg-quick čte data_dir)
 ```
 
 ## Závislosti
