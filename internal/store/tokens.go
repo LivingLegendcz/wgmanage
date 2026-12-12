@@ -169,6 +169,10 @@ func (s *TokenStore) Add(t model.Token) error {
 
 // Claim marks a token as used atomically. Returns the token and true if successful.
 // Returns false if the token is not found, already used, or expired.
+//
+// A successful claim also invalidates every other unused token of the same
+// peer in the same write: once the config has been handed out, an older or
+// leaked link must not be able to re-key the peer or fetch its key again.
 func (s *TokenStore) Claim(tok string) (model.Token, bool, error) {
 	var out model.Token
 	var ok bool
@@ -187,6 +191,11 @@ func (s *TokenStore) Claim(tok string) (model.Token, bool, error) {
 				return nil
 			}
 			t.Used = true
+			for j := range tf.Tokens {
+				if tf.Tokens[j].PeerID == t.PeerID {
+					tf.Tokens[j].Used = true
+				}
+			}
 			if err := s.save(tf); err != nil {
 				return err
 			}

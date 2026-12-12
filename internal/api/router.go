@@ -45,13 +45,22 @@ type Options struct {
 
 type Server struct {
 	o Options
+	// Caps for audit entries that unauthenticated clients can cause
+	// (failed admin logins, claim requests with an unknown token), so that
+	// they cannot grow the audit log without bound. See allowAnonAudit.
+	anonAuditClient *slidingWindow
+	anonAuditGlobal *slidingWindow
 }
 
 func NewServer(o Options) *Server {
 	if o.TokenTTL <= 0 {
 		o.TokenTTL = 24 * time.Hour
 	}
-	return &Server{o: o}
+	return &Server{
+		o:               o,
+		anonAuditClient: newSlidingWindow(anonAuditPerClientMin, time.Minute),
+		anonAuditGlobal: newSlidingWindow(anonAuditGlobalMin, time.Minute),
+	}
 }
 
 func (s *Server) baseRouter() *chi.Mux {

@@ -389,8 +389,12 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err, http.StatusInternalServerError)
 		return
 	}
-	if before.Enabled && !updated.Enabled {
-		h.revokeTokens(peerID, "disable")
+	// Links can only be issued for an active peer. When the peer is inactive
+	// after this change (disabled or expired), or was inactive before it
+	// (e.g. expired and now given a new expires_at), any link that still
+	// exists is stale and must not work again.
+	if now := time.Now(); !before.Active(now) || !updated.Active(now) {
+		h.revokeTokens(peerID, "patch-inactive")
 	}
 
 	h.reconcile("patch")

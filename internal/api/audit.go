@@ -164,6 +164,12 @@ func (s *Server) audited(spec auditSpec) func(http.Handler) http.Handler {
 				}
 			}
 			ev.Details = details
+			// A claim request whose token is unknown says nothing about a
+			// peer and can be sent by anyone: cap those entries.
+			if spec.actor == actorClaim && ev.Outcome != audit.OK && ev.PeerID == "" && !s.allowAnonAudit(ev.IP) {
+				slog.Warn("audit: "+spec.action+" not recorded (limit reached)", "ip", ev.IP, "status", cw.status)
+				return
+			}
 			_ = s.o.Audit.Record(ev)
 		})
 	}
@@ -189,15 +195,25 @@ func (s *Server) fillPeer(ev *audit.Event) {
 	}
 }
 
-// Limits for auth.failed audit entries. Each failed login from anyone who
-// can reach the admin listener adds a fsynced line to the audit log, so the
-// size of a line and the number of lines per minute are capped; failures
-// above the cap are only logged to the journal.
+// Limits for audit entries that unauthenticated clients can cause: failed
+// admin logins (auth.failed) and claim requests with an unknown token. Each
+// adds a fsynced line to the audit log, so the size of a line and the number
+// of such lines per minute are capped; anything above the cap is only logged
+// to the journal.
 const (
-	authFailedMaxPath      = 256
-	authFailedPerClientMin = 10
-	authFailedGlobalMin    = 120
+	authFailedMaxPath     = 256
+	anonAuditPerClientMin = 10
+	anonAuditGlobalMin    = 120
 )
+
+// allowAnonAudit reports whether an audit entry caused by an
+// unauthenticated client may still be written. The per-client limit is
+// checked first, so a client over its own limit does not use up the shared
+// one.
+func (s *Server) allowAnonAudit(ip string) bool {
+	now := time.Now()
+	return s.anonAuditClient.allow(rateKey(ip), now) && s.anonAuditGlobal.allow("*", now)
+}
 
 // truncatePath shortens p to at most max bytes without splitting a UTF-8
 // sequence, marking a cut with "…".
@@ -215,8 +231,6 @@ func truncatePath(p string, max int) string {
 // auditAuthFailures records rejected admin API logins. It must wrap
 // BearerAuth so that it sees the 401.
 func (s *Server) auditAuthFailures(next http.Handler) http.Handler {
-	perClient := newSlidingWindow(authFailedPerClientMin, time.Minute)
-	global := newSlidingWindow(authFailedGlobalMin, time.Minute)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.o.Audit == nil {
 			next.ServeHTTP(w, r)
@@ -228,8 +242,7 @@ func (s *Server) auditAuthFailures(next http.Handler) http.Handler {
 			return
 		}
 		ip := clientIP(r)
-		now := time.Now()
-		if !perClient.allow(rateKey(ip), now) || !global.allow("*", now) {
+		if !s.allowAnonAudit(ip) {
 			slog.Warn("audit: auth.failed not recorded (limit reached)", "ip", ip, "method", r.Method,
 				"path", truncatePath(r.URL.Path, authFailedMaxPath))
 			return

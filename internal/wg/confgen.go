@@ -216,6 +216,20 @@ func PeersFilePath(dataDir, ifaceName string) string {
 	return filepath.Join(dataDir, ifaceName+".peers")
 }
 
+// ManagedKeysPath returns the file that lists the public keys wgmanage
+// manages on ifaceName (see Reconciler.rememberManaged).
+func ManagedKeysPath(dataDir, ifaceName string) string {
+	return filepath.Join(dataDir, ifaceName+".managed")
+}
+
+// WriteManagedKeys writes the managed-keys file of ifaceName atomically.
+func WriteManagedKeys(dataDir, ifaceName string, data []byte) error {
+	if err := validate.InterfaceName(ifaceName); err != nil {
+		return err
+	}
+	return store.AtomicWriteBytes(ManagedKeysPath(dataDir, ifaceName), data, 0600)
+}
+
 var safePathRe = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
 
 // AddconfLine returns the PostUp line that loads the peers file.
