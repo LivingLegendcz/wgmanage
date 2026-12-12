@@ -17,6 +17,7 @@ import (
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/validate"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 var (
@@ -344,6 +345,15 @@ func SetupServerConf(o SetupOptions, ifaceName string, iface *model.Interface, s
 		return nil, fmt.Errorf("read %s: %w", res.Path, err)
 	}
 
+	// A config that is not ours (e.g. wg1.conf created by hand before
+	// `POST /api/v1/interfaces` generated a new server key — the service
+	// cannot see into the root-only /etc/wireguard) would keep its own
+	// PrivateKey, while clients get ServerPublicKey: no tunnel would ever
+	// come up. Refuse instead of converting it silently.
+	if err := checkServerKey(existing, iface.ServerPublicKey); err != nil {
+		return nil, fmt.Errorf("%s: %w", res.Path, err)
+	}
+
 	managed := map[string]bool{}
 	for _, p := range iface.Peers {
 		managed[p.PublicKey] = true
@@ -362,6 +372,44 @@ func SetupServerConf(o SetupOptions, ifaceName string, iface *model.Interface, s
 	}
 	res.Changed = true
 	return res, nil
+}
+
+// ErrServerKeyMismatch: the [Interface] PrivateKey of an existing wg-quick
+// config does not belong to the server key stored by wgmanage.
+var ErrServerKeyMismatch = errors.New("server key mismatch")
+
+// checkServerKey compares the [Interface] PrivateKey of conf with the
+// expected server public key. Unknown expectations or unparsable keys are
+// not an error (wg-quick reports broken keys itself).
+func checkServerKey(conf []byte, wantPub string) error {
+	if wantPub == "" {
+		return nil
+	}
+	inIface := false
+	sc := bufio.NewScanner(bytes.NewReader(conf))
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		t := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(t, "[") {
+			inIface = strings.EqualFold(t, "[interface]")
+			continue
+		}
+		k, v, ok := strings.Cut(t, "=")
+		if !inIface || !ok || !strings.EqualFold(strings.TrimSpace(k), "privatekey") {
+			continue
+		}
+		priv, err := wgtypes.ParseKey(strings.TrimSpace(v))
+		if err != nil {
+			return nil
+		}
+		if got := priv.PublicKey().String(); got != wantPub {
+			return fmt.Errorf("%w: PrivateKey in [Interface] has public key %s, wgmanage expects %s; "+
+				"take over a running interface with `wgmanage import`, or move the file away so that setup creates a new one",
+				ErrServerKeyMismatch, got, wantPub)
+		}
+		return nil
+	}
+	return nil
 }
 
 func writeRootFile(path string, data []byte) error {

@@ -1,0 +1,44 @@
+name: E2E
+
+# End-to-end test on a real systemd + kernel WireGuard host: `make install`,
+# interface setup, peers via API and CLI, claim links, real tunnels from
+# network namespaces, restarts, SIGTERM and the audit log (test/e2e/e2e.sh).
+# GitHub's Ubuntu runners are full VMs with the wireguard module, so the
+# script runs directly on the runner.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install WireGuard tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wireguard-tools
+          sudo modprobe wireguard
+      - name: Build
+        run: make build
+      - name: E2E test
+        run: sudo test/e2e/e2e.sh "$PWD"
+      - name: Service log
+        if: failure()
+        run: sudo journalctl -u wgmanage -u wg-quick@wg0 --no-pager -n 300

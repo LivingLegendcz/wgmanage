@@ -389,6 +389,22 @@ EOF
 # API klíč: hodnota z generate výše
 ```
 
+### End-to-end test (VM)
+
+`test/e2e/e2e.sh` otestuje skutečný běh na systému se systemd a WireGuard v kernelu: `make install`,
+vytvoření `wg0` přes API, `wgmanage interface setup`, `wg-quick@wg0`, peery přes API i CLI, claim odkazy
+(server i klientské klíče), skutečné tunely ze síťových namespace s pingem, disable/enable, rotaci, smazání,
+restart služby i `wg-quick`, oprávnění souborů, audit log a SIGTERM. Systém mění, proto ho spouštěj ve VM:
+
+```bash
+# Jednorázový QEMU virtuál s Ubuntu 24.04 (hostitel se nemění, disk VM se po testu smaže)
+sudo apt install qemu-system-x86 qemu-utils cloud-image-utils openssh-client
+make e2e-vm                         # = test/e2e/run-vm.sh; s KVM ~2 min, bez KVM ~5 min
+test/e2e/run-vm.sh --keep           # VM nechá běžet: ssh + web UI na https://127.0.0.1:8443
+```
+
+V CI běží stejný skript přímo na GitHub runneru (`.github/workflows/e2e.yml`).
+
 ## Struktura projektu
 
 ```
