@@ -25,6 +25,9 @@ type Options struct {
 	Tokens  *store.TokenStore
 	Mgr     wg.ManagerIface
 	Recon   *wg.Reconciler
+	// Activity (optional) and IdleAfter mark idle peers in the peer list.
+	Activity  *store.ActivityStore
+	IdleAfter time.Duration
 	// Audit receives every change made through the API. Nil disables auditing.
 	Audit *audit.Log
 
@@ -113,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	th := s.tokensHandler()
 	ih := NewInterfacesHandler(s.o.Peers, s.o.Secrets, s.o.Recon)
 	ph := NewPeersHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.Recon)
+	ph.activity, ph.idleAfter = s.o.Activity, s.o.IdleAfter
 	sh := NewSendHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.SMTP, s.o.Threema, s.o.PublicBaseURL, s.o.MasterSecret, s.o.TokenTTL)
 
 	a := func(action string, fields ...[]string) func(http.Handler) http.Handler {

@@ -70,7 +70,21 @@ type WGConfig struct {
 	// newly generated server config (e.g. "eth0", "ens3"). Empty = no NAT rules
 	// are generated. An existing [Interface] section is never rewritten.
 	NATInterface string `toml:"nat_interface"`
+	// IdleDays marks an active peer as idle when it has not connected for
+	// this many days (or never connected since it was created). 0 = off.
+	IdleDays int `toml:"idle_days"`
+	// IdleAction is what happens to an idle peer: "mark" (shown in the web
+	// UI and CLI only) or "disable" (also disabled, like an expired peer).
+	IdleAction string `toml:"idle_action"`
 }
+
+// IdleAfter returns idle_days as a duration (0 = idle detection off).
+func (w WGConfig) IdleAfter() time.Duration {
+	return time.Duration(w.IdleDays) * 24 * time.Hour
+}
+
+// IdleDisable reports whether idle peers are disabled automatically.
+func (w WGConfig) IdleDisable() bool { return w.IdleDays > 0 && w.IdleAction == "disable" }
 
 // TokenTTL returns the parsed default_token_ttl (validated in Load).
 func (w WGConfig) TokenTTL() time.Duration {
@@ -158,6 +172,14 @@ func (c *Config) Validate() error {
 	if d, err := time.ParseDuration(c.WG.MonitorInterval); err != nil || d < time.Second {
 		return fmt.Errorf("wireguard.monitor_interval must be a duration of at least 1s, got %q", c.WG.MonitorInterval)
 	}
+	if c.WG.IdleDays < 0 || c.WG.IdleDays > 3650 {
+		return fmt.Errorf("wireguard.idle_days must be between 0 (off) and 3650, got %d", c.WG.IdleDays)
+	}
+	switch c.WG.IdleAction {
+	case "", "mark", "disable":
+	default:
+		return fmt.Errorf(`wireguard.idle_action must be "mark" or "disable", got %q`, c.WG.IdleAction)
+	}
 	if c.WG.NATInterface != "" {
 		if err := validate.InterfaceName(c.WG.NATInterface); err != nil {
 			return fmt.Errorf("wireguard.nat_interface: %w", err)
@@ -198,6 +220,8 @@ func defaults() *Config {
 			ConfigDir:       "/etc/wireguard",
 			MonitorInterval: "30s",
 			DefaultTokenTTL: "24h",
+			IdleDays:        60,
+			IdleAction:      "mark",
 		},
 		Log: LogConfig{
 			Level:  "info",

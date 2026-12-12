@@ -12,6 +12,9 @@ WireGuard management tool — single binary, no database, no Docker. Runs as a s
 - Import existujících peerů z běžícího WireGuard (včetně privátních klíčů z client .conf souborů)
 - Degraded mode — web UI funguje i když WireGuard interface není dostupný
 - Po restartu automaticky reconciluje stav kernelu s `peers.yaml` (přidá, aktualizuje i odebere peery)
+- Jedna adresa nebo síť patří vždy jen jednomu tunelu: překrývající se AllowedIPs se odmítnou (viz níže)
+- Označí nečinné peery (dlouho bez spojení) a volitelně je sám vypne
+- Peer s vlastním klíčem: zařízení si vygeneruje klíče samo, server vydá šablonu konfigurace bez privátního klíče
 - Služba nikdy nezapisuje soubor, který spouští root: peery jdou do `data_dir/<iface>.peers` a `wg-quick` je načte přes `wg addconf`
 
 ## Architektura
@@ -109,6 +112,8 @@ config_dir        = "/etc/wireguard"
 monitor_interval  = "30s"
 default_token_ttl = "24h"           # 1h–720h, použije se i pro e-mail a Threemu
 nat_interface     = "eth0"          # MASQUERADE ve wg0.conf, který NOVĚ vytvoří `sudo wgmanage interface setup` (prázdné = bez NAT)
+idle_days         = 60              # peer bez spojení tolik dní = nečinný (0 = vypnuto)
+idle_action       = "mark"          # "mark" = jen označit v UI/CLI, "disable" = i automaticky vypnout
 
 [smtp]
 # Gmail: získej App password na myaccount.google.com/apppasswords (vyžaduje 2FA)
@@ -189,7 +194,8 @@ Kernel aktualizuje běžící služba (sleduje `peers.yaml`).
 ```bash
 # Správa peerů
 wgmanage peer list    [--interface wg0]
-wgmanage peer add     --name "martin-laptop" --interface wg0 [--notes "..."]
+wgmanage peer add     --name "martin-laptop" --interface wg0 [--notes "..."] [--public-key <base64>]
+wgmanage peer template --peer <uuid> --interface wg0   # šablona .conf pro peera s vlastním klíčem
 wgmanage peer patch   --peer <uuid> --interface wg0 --name "nové jméno"
 wgmanage peer disable --peer <uuid> --interface wg0
 wgmanage peer enable  --peer <uuid> --interface wg0
@@ -280,7 +286,34 @@ Přístupný na `https://10.10.0.1` (přes VPN tunel). Přihlášení přes API 
 
 Claim stránka vygeneruje pár klíčů X25519 přímo v prohlížeči uživatele (WebCrypto, se záložní implementací v JS). Na server odejde jen veřejný klíč; server k němu vytvoří nový preshared klíč a vrátí konfiguraci se zástupným textem místo privátního klíče. Prohlížeč si ji doplní, vykreslí QR kód a nabídne soubor ke stažení. Server privátní klíč nikdy nevidí, v `peers-secrets.yaml` zůstane jen PSK a peer je v UI označen 🔐 *klíč u klienta*. Únik serveru tak neznamená únik klíčů klientů.
 
-Takové peery nejde poslat e-mailem/Threemou s přiloženou konfigurací (server ji neumí sestavit); nový odkaz ale funguje vždy a uživatel si při něm vytvoří nové klíče. Pro automatizaci lze peera přidat rovnou s vlastním veřejným klíčem (`POST …/peers` s `"public_key"`). Pokud server privátní klíč má (peeři vytvoření dřív), nabízí claim stránka i původní cestu jako záložní.
+Takové peery nejde poslat e-mailem/Threemou s přiloženou konfigurací (server ji neumí sestavit); nový odkaz ale funguje vždy a uživatel si při něm vytvoří nové klíče. Pokud server privátní klíč má (peeři vytvoření dřív), nabízí claim stránka i původní cestu jako záložní.
+
+### Peer s vlastním klíčem
+
+Zařízení, které si klíče vytvoří samo (router, firemní notebook: `wg genkey | tee priv | wg pubkey`), se přidá jen
+s veřejným klíčem: ve web UI v okně *Přidat peera* pod *Vlastní veřejný klíč*, v CLI `peer add --public-key …`, přes API
+`POST …/peers` s `"public_key"`. Server uloží jen PSK. Konfiguraci pak vydá jako šablonu (web UI *Šablona .conf*,
+`wgmanage peer template`, `GET …/config`): je kompletní kromě řádku `PrivateKey`, kde je zástupný text
+`<VLOZ-SEM-PRIVATNI-KLIC-ZARIZENI>`. Dokud ho uživatel nenahradí, `wg-quick` konfiguraci odmítne.
+
+### Překrývající se AllowedIPs
+
+WireGuard překryv nehlásí: stejná adresa nastavená druhému peerovi mu potichu „přejde“ a z prvního tunelu zmizí,
+překrývající se síť zase přebere část provozu. wgmanage proto dovolí každou adresu a síť jen jednomu aktivnímu peerovi:
+
+- automatické přidělení IP přeskočí i adresy uvnitř sítí, které už nějaký peer routuje (např. `10.10.0.64/26` site-to-site peera);
+- zapnout vypnutého peera, jehož adresu mezitím používá jiný, nejde (API `409`, CLI chyba);
+- když překryv vznikne ruční úpravou `peers.yaml` nebo importem, dostane adresu peer, který je v souboru dřív.
+  Ten pozdější se nenastaví do kernelu ani do `wg0.peers`, v UI má štítek *konflikt IP* (filtr *Konflikt IP*),
+  v `peer list` status `konflikt IP` a reconcile to loguje. Ručně psané `[Peer]` sekce ve `wg0.conf` mají přednost vždy.
+
+### Nečinní peery
+
+Monitor si do `data_dir/activity.yaml` ukládá poslední handshake každého peera (kernel ho po restartu zapomene).
+Aktivní peer, který se nepřipojil `idle_days` dní (nebo se od vytvoření nepřipojil vůbec), je *nečinný*: štítek a filtr
+v UI, status v `peer list`. S `idle_action = "disable"` ho monitor i vypne (jako po expiraci: zmizí z kernelu, odkazy
+přestanou platit, v audit logu `peer.auto_disable`). Po upgradu se počítá od prvního startu nové verze, takže staré
+peery nezačnou být nečinné hned. Dokud je interface dole, monitor nikoho jako nečinného nevypne.
 
 ### Audit log
 
@@ -355,6 +388,9 @@ Změny, které mohou vyžadovat zásah:
 - **`smtp.starttls`**: výchozí je povinné TLS; interní relay bez TLS na jiném než localhost hostu vyžaduje `starttls = false`.
 - **DNS** může obsahovat search domény (`10.0.0.1, corp.lan`); IPv6 adresy se zónou (`fe80::1%eth0`) se odmítají.
 - **Detekce veřejné IP** vyžaduje shodu dvou služeb; když se neshodnou, nastav `public_ip`.
+- **Překrývající se AllowedIPs**: pokud se v `peers.yaml` dva aktivní peery překrývají, pozdější z nich se po upgradu
+  přestane nastavovat (dřív mu kernel potichu předal adresu toho prvního). Zkontroluj filtr *Konflikt IP* v UI nebo `peer list`.
+- **Nečinní peery** se ve výchozím nastavení jen označí (`idle_days = 60`, `idle_action = "mark"`); vypnout je bude jen s `idle_action = "disable"`.
 - Přechody z dřívějších verzí: bez domény se místo HTTP používá self-signed TLS, claim funguje přes GET → POST a `/qr.png` už neexistuje.
 
 ## Vývoj a testování

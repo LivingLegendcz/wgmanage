@@ -12,6 +12,7 @@ import (
 	"github.com/LivingLegendcz/wgmanage/internal/api"
 	"github.com/LivingLegendcz/wgmanage/internal/audit"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
+	"github.com/LivingLegendcz/wgmanage/internal/wg"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
@@ -92,10 +93,11 @@ func TestClientKeyClaim(t *testing.T) {
 		t.Errorf("second claim: want 410, got %d", resp.StatusCode)
 	}
 
-	// The server can no longer render the config itself.
-	resp, _ = e.do(t, "GET", "/api/v1/interfaces/wg0/peers/"+p.ID+"/config", "")
-	if resp.StatusCode != http.StatusConflict {
-		t.Errorf("server-side config for client-keyed peer: want 409, got %d", resp.StatusCode)
+	// The server can no longer render the config itself: only a template
+	// without the private key.
+	resp, b = e.do(t, "GET", "/api/v1/interfaces/wg0/peers/"+p.ID+"/config", "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), wg.TemplatePrivateKey) {
+		t.Errorf("server-side config for client-keyed peer: want template, got %d %s", resp.StatusCode, b)
 	}
 
 	// A new link still works (re-enrolment), and the page then offers only

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -52,6 +53,8 @@ type deps struct {
 	tokens  *store.TokenStore
 	mgr     wg.ManagerIface
 	recon   *wg.Reconciler
+	// activity records last handshakes (data_dir/activity.yaml) for idle detection.
+	activity *store.ActivityStore
 
 	auditLog *audit.Log
 }
@@ -73,9 +76,10 @@ func loadDeps() (*deps, error) {
 		fmt.Fprintf(os.Stderr, "ℹ vlastník opraven na vlastníka %s: %s\n", cfg.Server.DataDir, strings.Join(fixed, ", "))
 	}
 	d := &deps{
-		cfg:    cfg,
-		peers:  store.NewPeerStore(cfg.Server.DataDir),
-		tokens: store.NewTokenStore(cfg.Server.DataDir),
+		cfg:      cfg,
+		peers:    store.NewPeerStore(cfg.Server.DataDir),
+		tokens:   store.NewTokenStore(cfg.Server.DataDir),
+		activity: store.NewActivityStore(cfg.Server.DataDir),
 	}
 	d.secrets, err = store.NewSecretStore(cfg.Server.DataDir, cfg.Server.MasterSecret)
 	if err != nil {
@@ -206,7 +210,18 @@ func serveCmd() *cobra.Command {
 			defer stop()
 
 			go wg.WatchPeersFile(ctx, d.peers.Path(), d.recon)
-			go wg.StartMonitor(ctx, d.mgr, d.peers, d.tokens, cfg.WG.Monitor())
+			go wg.StartMonitor(ctx, &wg.Monitor{
+				Mgr: d.mgr, Peers: d.peers, Tokens: d.tokens,
+				Activity: d.activity, IdleAfter: cfg.WG.IdleAfter(), IdleDisable: cfg.WG.IdleDisable(),
+				OnAutoDisable: func(iface string, p model.Peer, reason string) {
+					if err := d.auditLog.Record(audit.Event{
+						Actor: "system:monitor", Action: "peer.auto_disable", Iface: iface,
+						PeerID: p.ID, PeerName: p.Name, Details: map[string]any{"reason": reason},
+					}); err != nil {
+						slog.Error("audit auto-disable", "err", err)
+					}
+				},
+			}, cfg.WG.Monitor())
 			go func() {
 				_ = d.tokens.Purge()
 				t := time.NewTicker(6 * time.Hour)
@@ -230,6 +245,7 @@ func serveCmd() *cobra.Command {
 			}
 			srv := api.NewServer(api.Options{
 				Peers: d.peers, Secrets: d.secrets, Tokens: d.tokens, Mgr: d.mgr, Recon: d.recon,
+				Activity: d.activity, IdleAfter: cfg.WG.IdleAfter(),
 				Audit:         d.auditLog,
 				APIKey:        cfg.Auth.APIKey,
 				AdminCIDRs:    cfg.Auth.AllowedAdminCIDRs,
@@ -284,17 +300,23 @@ func peerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			act, err := d.activity.Snapshot()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "⚠ activity.yaml: %v\n", err)
+			}
+			now := time.Now()
 			for name, i := range pf.Interfaces {
 				if iface != "" && name != iface {
 					continue
 				}
+				conflicts := i.IPConflicts(now)
 				stats, _ := mgr.Stats(name)
 				statsMap := make(map[string]wg.PeerStats)
 				for _, s := range stats {
 					statsMap[s.PublicKey] = s
 				}
 				fmt.Printf("\nInterface: %s  subnet: %s\n", name, i.Subnet)
-				fmt.Printf("%-24s %-18s %-10s %s\n", "JMÉNO", "IP", "STATUS", "HANDSHAKE")
+				fmt.Printf("%-24s %-18s %-12s %s\n", "JMÉNO", "IP", "STATUS", "HANDSHAKE")
 				fmt.Println("─────────────────────────────────────────────────────────────────")
 				for _, p := range i.Peers {
 					status, lastSeen := "vypnuto", "—"
@@ -309,8 +331,23 @@ func peerCmd() *cobra.Command {
 						} else {
 							status = "offline"
 						}
+						if t, ok := act.LastSeen[p.ID]; ok && lastSeen == "—" {
+							lastSeen = t.Local().Format("02.01 15:04")
+						}
+						if status != "online" && wg.Idle(p, act, d.cfg.WG.IdleAfter(), now) {
+							status = "nečinný"
+						}
+						if p.Expired(now) {
+							status = "expirovaný"
+						}
+						if _, ok := conflicts[p.ID]; ok {
+							status = "konflikt IP"
+						}
 					}
-					fmt.Printf("%-24s %-18s %-10s %s\n", p.Name, p.AllowedIPs, status, lastSeen)
+					fmt.Printf("%-24s %-18s %-12s %s\n", p.Name, p.AllowedIPs, status, lastSeen)
+					if c, ok := conflicts[p.ID]; ok {
+						fmt.Printf("  ⚠ %s — peer není ve WireGuardu nastavený\n", c.Error())
+					}
 				}
 			}
 			return nil
@@ -349,6 +386,18 @@ func peerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			keyOrigin := ""
+			if pubArg, _ := cmd.Flags().GetString("public-key"); pubArg != "" {
+				// The device made its own key pair; the server keeps only the PSK.
+				pub, err := wg.ParsePublicKey(pubArg)
+				if err != nil {
+					return err
+				}
+				if pf.PublicKeyInUse(pub, "") {
+					return store.ErrDuplicatePublicKey
+				}
+				kp.PublicKey, kp.PrivateKey, keyOrigin = pub, "", model.KeyOriginClient
+			}
 			peer := model.Peer{
 				ID:        uuid.New().String(),
 				Name:      name,
@@ -356,6 +405,7 @@ func peerCmd() *cobra.Command {
 				Enabled:   true,
 				CreatedAt: time.Now().UTC(),
 				Notes:     notes,
+				KeyOrigin: keyOrigin,
 			}
 			if err := d.secrets.Set(peer.ID, &model.Secret{PrivateKey: kp.PrivateKey, PresharedKey: kp.PresharedKey}); err != nil {
 				return err
@@ -374,18 +424,22 @@ func peerCmd() *cobra.Command {
 			d.audit("peer.create", iface, peer.ID, peer.Name, map[string]any{"allowed_ips": peer.AllowedIPs, "public_key": peer.PublicKey})
 			fmt.Printf("✓ Peer přidán\n  ID:         %s\n  Jméno:      %s\n  IP:         %s\n  Public key: %s\n",
 				peer.ID, peer.Name, peer.AllowedIPs, peer.PublicKey)
+			if keyOrigin == model.KeyOriginClient {
+				fmt.Printf("  Privátní klíč zná jen zařízení. Šablonu konfigurace (doplní se do ní vlastní\n  privátní klíč) vypíše: wgmanage peer template --peer %s -i %s\n", peer.ID, iface)
+			}
 			return nil
 		},
 	}
 	addCmd.Flags().StringP("name", "n", "", "Jméno peera (povinné)")
 	addCmd.Flags().StringP("interface", "i", "wg0", "WireGuard interface")
 	addCmd.Flags().String("notes", "", "Poznámka")
+	addCmd.Flags().String("public-key", "", "Veřejný klíč, který si zařízení vygenerovalo samo (server pak nezná privátní klíč)")
 
 	disableCmd := peerToggleCmd("disable", false)
 	enableCmd := peerToggleCmd("enable", true)
 	deleteCmd := peerDeleteCmd()
 	patchCmd := peerPatchCmd()
-	cmd.AddCommand(listCmd, addCmd, disableCmd, enableCmd, deleteCmd, patchCmd)
+	cmd.AddCommand(listCmd, addCmd, disableCmd, enableCmd, deleteCmd, patchCmd, peerTemplateCmd())
 	return cmd
 }
 
@@ -404,9 +458,22 @@ func peerToggleCmd(name string, enable bool) *cobra.Command {
 				return err
 			}
 			defer d.mgr.Close()
+			pf, err := d.peers.Load()
+			if err != nil {
+				return err
+			}
+			ifaceData, ok := pf.Interfaces[iface]
+			if !ok {
+				return fmt.Errorf("interface %s nenalezen", iface)
+			}
 			if err := d.peers.UpdatePeer(iface, peerID, func(p *model.Peer) error {
 				if enable && p.Expired(time.Now()) {
 					return fmt.Errorf("peerovi vypršela platnost (%s) — nejdřív ji změň nebo zruš v UI/API", p.ExpiresAt.Local().Format("02.01.2006 15:04"))
+				}
+				if enable && !p.Enabled {
+					if c := ifaceData.ConflictFor(*p, time.Now()); c != nil {
+						return fmt.Errorf("peer nejde povolit: %w", c)
+					}
 				}
 				p.Enabled = enable
 				return nil
@@ -421,6 +488,48 @@ func peerToggleCmd(name string, enable bool) *cobra.Command {
 			}
 			d.audit("peer."+name, iface, peerID, "", nil)
 			fmt.Printf("✓ Peer %s %s\n", peerID, map[bool]string{true: "povolen", false: "zakázán"}[enable])
+			return nil
+		},
+	}
+	cmd.Flags().StringP("peer", "p", "", "Peer ID")
+	cmd.Flags().StringP("interface", "i", "wg0", "Interface")
+	return cmd
+}
+
+// peerTemplateCmd prints the config template of a peer that brought its own
+// key pair (everything but the private key).
+func peerTemplateCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "template",
+		Short: "Vypsat šablonu konfigurace pro peera s vlastním klíčem (bez privátního klíče)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			peerID, _ := cmd.Flags().GetString("peer")
+			iface, _ := cmd.Flags().GetString("interface")
+			if peerID == "" || iface == "" {
+				return fmt.Errorf("--peer a --interface jsou povinné")
+			}
+			d, err := loadDeps()
+			if err != nil {
+				return err
+			}
+			defer d.mgr.Close()
+			pf, err := d.peers.Load()
+			if err != nil {
+				return err
+			}
+			ifaceData, ok := pf.Interfaces[iface]
+			if !ok {
+				return fmt.Errorf("interface %s nenalezen", iface)
+			}
+			conf, peer, err := wg.ClientConfigTemplate(ifaceData, peerID, d.secrets, d.mgr)
+			if errors.Is(err, wg.ErrNotClientKey) {
+				return fmt.Errorf("šablona je jen pro peery s vlastním klíčem (peer add --public-key); jinak použij qr nebo token create")
+			}
+			if err != nil {
+				return err
+			}
+			d.audit("peer.config_export", iface, peerID, peer.Name, map[string]any{"via": "template"})
+			fmt.Print(conf)
 			return nil
 		},
 	}

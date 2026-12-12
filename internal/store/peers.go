@@ -219,17 +219,32 @@ func NextFreeIP(iface *model.Interface) (string, error) {
 	if sa, err := netip.ParsePrefix(iface.Address); err == nil {
 		used[sa.Addr().Unmap()] = true
 	}
+	// Networks a peer routes inside the subnet (e.g. a site-to-site peer
+	// with 10.10.0.64/26) are reserved as a whole: an address in them would
+	// overlap that peer.
+	var routed []netip.Prefix
 	for _, p := range iface.Peers {
 		for _, pr := range p.AllowedPrefixes() {
 			used[pr.Addr().Unmap()] = true
+			if pr.Bits() < pr.Addr().BitLen() && pr.Overlaps(prefix) {
+				routed = append(routed, pr.Masked())
+			}
 		}
+	}
+	inRouted := func(a netip.Addr) bool {
+		for _, r := range routed {
+			if r.Contains(a) {
+				return true
+			}
+		}
+		return false
 	}
 	hostBits := "/32"
 	if prefix.Addr().Is6() {
 		hostBits = "/128"
 	}
 	for addr := first.Next(); prefix.Contains(addr); addr = addr.Next() {
-		if used[addr] {
+		if used[addr] || inRouted(addr) {
 			continue
 		}
 		if addr.Is4() && !prefix.Contains(addr.Next()) {

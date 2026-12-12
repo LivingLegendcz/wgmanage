@@ -30,6 +30,11 @@ type Reconciler struct {
 	// peers.yaml; peers configured by hand (site-to-site peers in the
 	// root-owned wg0.conf) are left alone.
 	managed map[string]map[string]bool
+	// foreign holds, per interface, the kernel peers wgmanage does not
+	// manage (as seen at the last reconcile). Managed peers that overlap
+	// their AllowedIPs are never configured, so a hand-written site-to-site
+	// peer cannot lose its routes.
+	foreign map[string][]model.Peer
 	now     func() time.Time
 }
 
@@ -41,6 +46,7 @@ func NewReconciler(mgr ManagerIface, peers *store.PeerStore, secrets *store.Secr
 		mgr: mgr, peers: peers, secrets: secrets, wgCfgDir: wgCfgDir,
 		dataDir: filepath.Dir(peers.Path()),
 		managed: map[string]map[string]bool{},
+		foreign: map[string][]model.Peer{},
 		now:     time.Now,
 	}
 }
@@ -62,7 +68,7 @@ func (r *Reconciler) Reconcile() error {
 		if err := r.reconcileInterface(ifaceName, iface); err != nil && !errors.Is(err, ErrUnavailable) {
 			errs = append(errs, fmt.Errorf("reconcile %s: %w", ifaceName, err))
 		}
-		if err := SyncPeersFile(r.dataDir, ifaceName, iface, r.secrets); err != nil {
+		if err := SyncPeersFile(r.dataDir, ifaceName, iface, r.secrets, r.foreign[ifaceName]...); err != nil {
 			errs = append(errs, fmt.Errorf("sync peers file %s: %w", ifaceName, err))
 		}
 	}
@@ -91,7 +97,16 @@ func (r *Reconciler) SyncConf(ifaceName string) error {
 		return fmt.Errorf("interface %s not found", ifaceName)
 	}
 	r.rememberManaged(ifaceName, iface)
-	return SyncPeersFile(r.dataDir, ifaceName, iface, r.secrets)
+	return SyncPeersFile(r.dataDir, ifaceName, iface, r.secrets, r.foreign[ifaceName]...)
+}
+
+// IPConflicts returns the peers of iface that are not configured because
+// their AllowedIPs overlap another peer (see model.Interface.IPConflicts).
+func (r *Reconciler) IPConflicts(ifaceName string, iface *model.Interface) map[string]model.IPConflict {
+	r.mu.Lock()
+	foreign := r.foreign[ifaceName]
+	r.mu.Unlock()
+	return iface.IPConflicts(r.now(), foreign...)
 }
 
 // rememberManaged records the declared keys of iface. On first use the keys
@@ -146,16 +161,28 @@ func (r *Reconciler) reconcileInterface(ifaceName string, iface *model.Interface
 	}
 
 	kernel := make(map[string]PeerStats, len(stats))
+	var foreign []model.Peer
 	for _, s := range stats {
 		kernel[s.PublicKey] = s
+		if !managed[s.PublicKey] {
+			foreign = append(foreign, model.Peer{Name: "unmanaged " + shortKey(s.PublicKey), PublicKey: s.PublicKey,
+				AllowedIPs: strings.Join(s.AllowedIPs, ","), Enabled: true})
+		}
 	}
+	r.foreign[ifaceName] = foreign
 
 	now := r.now()
+	conflicts := iface.IPConflicts(now, foreign...)
 	active := make(map[string]bool, len(iface.Peers))
 	var errs []error
 	for i := range iface.Peers {
 		peer := &iface.Peers[i]
 		if !peer.Active(now) {
+			continue
+		}
+		if c, ok := conflicts[peer.ID]; ok {
+			// Not marked active: if it is in the kernel already, it is removed below.
+			errs = append(errs, fmt.Errorf("peer %s not configured: %w", peer.Name, c))
 			continue
 		}
 		active[peer.PublicKey] = true

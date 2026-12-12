@@ -26,6 +26,9 @@ type PeersHandler struct {
 	tokens  *store.TokenStore
 	mgr     wg.ManagerIface
 	recon   *wg.Reconciler
+	// activity / idleAfter: optional idle detection for the peer list.
+	activity  *store.ActivityStore
+	idleAfter time.Duration
 }
 
 func NewPeersHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens *store.TokenStore, mgr wg.ManagerIface, recon *wg.Reconciler) *PeersHandler {
@@ -103,16 +106,49 @@ func (h *PeersHandler) List(w http.ResponseWriter, r *http.Request) {
 		// RemoteEndpoint is the address the client last connected from, as
 		// seen by the kernel (ip:port). Empty until the first handshake.
 		RemoteEndpoint string `json:"remote_endpoint,omitempty"`
+		// LastSeen is the last handshake remembered across restarts
+		// (activity.yaml); Idle = active but not seen for idle_days.
+		LastSeen *time.Time `json:"last_seen,omitempty"`
+		Idle     bool       `json:"idle"`
+		// IPConflict: the peer is not configured in WireGuard because its
+		// AllowedIPs overlap another peer.
+		IPConflict string `json:"ip_conflict,omitempty"`
 	}
+	var act store.ActivityFile
+	if h.activity != nil {
+		if a, err := h.activity.Snapshot(); err == nil {
+			act = a
+		} else {
+			slog.Warn("list peers: activity unavailable", "err", err)
+		}
+	}
+	conflicts := iface.IPConflicts(time.Now())
+	if h.recon != nil {
+		conflicts = h.recon.IPConflicts(ifaceName, iface)
+	}
+	now := time.Now()
 	out := make([]peerResp, len(iface.Peers))
 	for i, p := range iface.Peers {
 		pr := peerResp{Peer: p}
+		if t, ok := act.LastSeen[p.ID]; ok {
+			pr.LastSeen = &t
+		}
+		pr.Idle = wg.Idle(p, act, h.idleAfter, now)
+		if c, ok := conflicts[p.ID]; ok {
+			pr.IPConflict = c.Error()
+		}
 		if s, ok := statsMap[p.PublicKey]; ok && !s.LastHandshake.IsZero() {
 			pr.LastHandshake = &s.LastHandshake
 			pr.RxBytes = s.RxBytes
 			pr.TxBytes = s.TxBytes
 			pr.Online = time.Since(s.LastHandshake) < OnlineThreshold
 			pr.RemoteEndpoint = s.Endpoint
+			if pr.LastSeen == nil || s.LastHandshake.After(*pr.LastSeen) {
+				pr.LastSeen = pr.LastHandshake
+			}
+			if pr.Idle && h.idleAfter > 0 && now.Sub(s.LastHandshake) < h.idleAfter {
+				pr.Idle = false
+			}
 		}
 		sec, err := h.secrets.Get(p.ID)
 		switch {
@@ -253,13 +289,14 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		}
 		expiresAt = &t
 	}
-	if _, status, err := loadPeer(h.peers, ifaceName, peerID); err != nil {
+	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
+	if err != nil {
 		jsonError(w, err, status)
 		return
 	}
 
 	var updated, before model.Peer
-	err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
+	err = h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
 		before = *p
 		if req.Name != nil {
 			p.Name = *req.Name
@@ -276,10 +313,16 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		if !before.Enabled && p.Enabled && p.Expired(time.Now()) {
 			return errPeerExpired
 		}
+		if !before.Enabled && p.Enabled {
+			if c := iface.ConflictFor(*p, time.Now()); c != nil {
+				return c
+			}
+		}
 		updated = *p
 		return nil
 	})
-	if errors.Is(err, errPeerExpired) {
+	var conflict *model.IPConflict
+	if errors.Is(err, errPeerExpired) || errors.As(err, &conflict) {
 		jsonError(w, err, http.StatusConflict)
 		return
 	}
@@ -333,18 +376,25 @@ func (h *PeersHandler) Disable(w http.ResponseWriter, r *http.Request) {
 func (h *PeersHandler) setEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
 	ifaceName := chi.URLParam(r, "iface")
 	peerID := chi.URLParam(r, "peer")
-	if _, status, err := loadPeer(h.peers, ifaceName, peerID); err != nil {
+	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
+	if err != nil {
 		jsonError(w, err, status)
 		return
 	}
-	err := h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
+	err = h.peers.UpdatePeer(ifaceName, peerID, func(p *model.Peer) error {
 		if enabled && p.Expired(time.Now()) {
 			return errPeerExpired
+		}
+		if enabled && !p.Enabled {
+			if c := iface.ConflictFor(*p, time.Now()); c != nil {
+				return c
+			}
 		}
 		p.Enabled = enabled
 		return nil
 	})
-	if errors.Is(err, errPeerExpired) {
+	var conflict *model.IPConflict
+	if errors.Is(err, errPeerExpired) || errors.As(err, &conflict) {
 		jsonError(w, err, http.StatusConflict)
 		return
 	}
@@ -442,6 +492,11 @@ func (h *PeersHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conf, peer, err := wg.ClientConfig(iface, peerID, h.secrets, h.mgr)
+	if errors.Is(err, wg.ErrNoPrivateKey) && peer != nil && peer.KeyOrigin == model.KeyOriginClient {
+		// The device generated its own key pair: hand out a template
+		// without the private key.
+		conf, peer, err = wg.ClientConfigTemplate(iface, peerID, h.secrets, h.mgr)
+	}
 	if err != nil {
 		jsonError(w, err, configErrorStatus(err))
 		return
