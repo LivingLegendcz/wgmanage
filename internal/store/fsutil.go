@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/gofrs/flock"
+	"github.com/LivingLegendcz/wgmanage/internal/safefile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -74,45 +74,22 @@ func AtomicWriteBytes(path string, data []byte, perm os.FileMode) error {
 
 // dirOwner returns uid/gid of dir.
 func dirOwner(dir string) (int, int, bool) {
-	fi, err := os.Stat(dir)
-	if err != nil {
-		return 0, 0, false
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, 0, false
-	}
-	return int(st.Uid), int(st.Gid), true
+	return safefile.DirOwner(dir)
 }
 
 // chownToDirOwner gives f the owner of dir when the process runs as root.
 func chownToDirOwner(f *os.File, dir string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	uid, gid, ok := dirOwner(dir)
-	if !ok || uid == 0 {
-		return nil
-	}
-	if err := f.Chown(uid, gid); err != nil {
-		return fmt.Errorf("chown %s: %w", f.Name(), err)
-	}
-	return nil
+	return safefile.ChownToDirOwner(f, dir)
 }
 
-// newLock returns a file lock for path+".lock". The lock file is created
-// up front so that, when root creates it, it can be handed to the owner of
-// the data directory (gofrs/flock would create it root:root 0600 and the
-// service could never lock it again).
-func newLock(path string) *flock.Flock {
+// newLock returns a file lock for path+".lock". The lock file is opened
+// without following links and, when root creates it, handed to the owner of
+// the data directory (otherwise the service could never lock it again).
+// See package safefile for why a planted symlink or hard link must not be
+// followed here.
+func newLock(path string) *safefile.Lock {
 	lp := path + ".lock"
-	if f, err := os.OpenFile(lp, os.O_RDONLY|os.O_CREATE, 0600); err == nil {
-		if err := chownToDirOwner(f, filepath.Dir(lp)); err != nil {
-			slog.Warn("lock file owner", "path", lp, "err", err)
-		}
-		f.Close()
-	}
-	return flock.New(lp)
+	return safefile.NewLock(lp, filepath.Dir(lp))
 }
 
 // FixOwnership hands every root-owned file in dataDir (and its certs/
@@ -144,6 +121,12 @@ func FixOwnership(dataDir string) ([]string, error) {
 		}
 		st, ok := fi.Sys().(*syscall.Stat_t)
 		if !ok || int(st.Uid) == uid {
+			return nil
+		}
+		// A file with more than one link may be a hard link to a file
+		// outside the data directory; never hand that to the service.
+		if !fi.Mode().IsRegular() || st.Nlink != 1 {
+			slog.Warn("fix ownership: skipping", "path", p, "mode", fi.Mode().String(), "links", st.Nlink)
 			return nil
 		}
 		if err := os.Lchown(p, uid, gid); err != nil {
