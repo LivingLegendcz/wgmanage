@@ -37,6 +37,8 @@ func NewPeersHandler(peers *store.PeerStore, secrets *store.SecretStore, tokens 
 
 // errPeerExpired is returned when an expired peer is (re-)enabled without a
 // new expiry.
+var errCustomNoRoutes = errors.New("route_mode custom needs at least one network in routes")
+
 var errPeerExpired = errors.New("peer has expired — set a new expires_at (or null) to enable it again")
 
 // revokeTokens invalidates all claim links of a peer: after a key rotation,
@@ -169,6 +171,26 @@ type addPeerRequest struct {
 	// PublicKey ("bring your own key"): the client generated its key pair
 	// itself; the server stores only a preshared key.
 	PublicKey string `json:"public_key,omitempty"`
+	// RouteMode / Routes: which traffic the client sends into the tunnel
+	// ("" = interface default), see model.RouteMode.
+	RouteMode string `json:"route_mode,omitempty"`
+	Routes    string `json:"routes,omitempty"`
+}
+
+// checkRoutes validates a route mode and routes pair and returns the
+// normalized routes. custom needs at least one network.
+func checkRoutes(mode, routes string) (string, error) {
+	if err := model.ValidateRouteMode(mode); err != nil {
+		return "", err
+	}
+	norm, err := model.NormalizeRoutes(routes)
+	if err != nil {
+		return "", fmt.Errorf("routes: %w", err)
+	}
+	if model.RouteMode(mode) == model.RouteCustom && norm == "" {
+		return "", fmt.Errorf("route_mode custom needs at least one network in routes")
+	}
+	return norm, nil
 }
 
 func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +206,11 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
 		jsonError(w, fmt.Errorf("expires_at must be in the future"), http.StatusBadRequest)
+		return
+	}
+	routes, err := checkRoutes(req.RouteMode, req.Routes)
+	if err != nil {
+		jsonError(w, err, http.StatusBadRequest)
 		return
 	}
 	if _, status, err := loadPeer(h.peers, ifaceName, ""); err != nil {
@@ -219,6 +246,8 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().UTC(),
 		Notes:     req.Notes,
 		KeyOrigin: keyOrigin,
+		RouteMode: req.RouteMode,
+		Routes:    routes,
 	}
 
 	if err := h.secrets.Set(peer.ID, &model.Secret{
@@ -263,6 +292,9 @@ type patchPeerRequest struct {
 	// ExpiresAt distinguishes "field missing" (nil RawMessage → keep) from
 	// explicit `null` (→ clear expiry) and a timestamp (→ set).
 	ExpiresAt json.RawMessage `json:"expires_at,omitempty"`
+	// RouteMode "" = inherit from the interface.
+	RouteMode *string `json:"route_mode,omitempty"`
+	Routes    *string `json:"routes,omitempty"`
 }
 
 func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
@@ -289,6 +321,20 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		}
 		expiresAt = &t
 	}
+	if req.RouteMode != nil {
+		if err := model.ValidateRouteMode(*req.RouteMode); err != nil {
+			jsonError(w, err, http.StatusBadRequest)
+			return
+		}
+	}
+	if req.Routes != nil {
+		norm, err := model.NormalizeRoutes(*req.Routes)
+		if err != nil {
+			jsonError(w, fmt.Errorf("routes: %w", err), http.StatusBadRequest)
+			return
+		}
+		req.Routes = &norm
+	}
 	iface, status, err := loadPeer(h.peers, ifaceName, peerID)
 	if err != nil {
 		jsonError(w, err, status)
@@ -310,6 +356,15 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		if setExpiry {
 			p.ExpiresAt = expiresAt
 		}
+		if req.RouteMode != nil {
+			p.RouteMode = *req.RouteMode
+		}
+		if req.Routes != nil {
+			p.Routes = *req.Routes
+		}
+		if model.RouteMode(p.RouteMode) == model.RouteCustom && p.Routes == "" {
+			return errCustomNoRoutes
+		}
 		if !before.Enabled && p.Enabled && p.Expired(time.Now()) {
 			return errPeerExpired
 		}
@@ -324,6 +379,10 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	var conflict *model.IPConflict
 	if errors.Is(err, errPeerExpired) || errors.As(err, &conflict) {
 		jsonError(w, err, http.StatusConflict)
+		return
+	}
+	if errors.Is(err, errCustomNoRoutes) {
+		jsonError(w, err, http.StatusBadRequest)
 		return
 	}
 	if err != nil {

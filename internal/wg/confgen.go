@@ -45,7 +45,8 @@ Address = {{ .AllowedIPs }}
 PublicKey = {{ .ServerPublicKey }}
 {{ if .PresharedKey }}PresharedKey = {{ .PresharedKey }}
 {{ end }}Endpoint = {{ .Endpoint }}
-AllowedIPs = 0.0.0.0/0, ::/0
+{{ range .ModeComment }}# {{ . }}
+{{ end }}AllowedIPs = {{ .ClientAllowedIPs }}
 PersistentKeepalive = 25
 `))
 
@@ -56,6 +57,9 @@ type clientData struct {
 	ServerPublicKey string
 	PresharedKey    string
 	Endpoint        string
+	// ClientAllowedIPs: networks the client sends into the tunnel (route mode).
+	ClientAllowedIPs string
+	ModeComment      []string
 }
 
 // RenderClientConf renders a wg-quick client config. Every value is checked
@@ -80,9 +84,21 @@ func RenderClientConf(iface *model.Interface, peer *model.Peer, sec *model.Secre
 		PresharedKey:    sec.PresharedKey,
 		Endpoint:        iface.Endpoint,
 	}
+	allowed, err := iface.ClientAllowedIPs(peer, time.Now())
+	if err != nil {
+		return "", err
+	}
+	d.ClientAllowedIPs = allowed
+	info := iface.EffectiveRouteMode(peer).Info()
+	d.ModeComment = []string{"Režim: " + info.Label + " (" + string(info.Mode) + ")", info.Summary}
+	for _, c := range d.ModeComment {
+		if err := validate.ConfValue("comment", strings.ReplaceAll(c, "#", "")); err != nil {
+			return "", err
+		}
+	}
 	for field, v := range map[string]string{
 		"private key": d.PrivateKey, "address": d.AllowedIPs, "server public key": d.ServerPublicKey,
-		"preshared key": d.PresharedKey, "dns": d.DNS,
+		"preshared key": d.PresharedKey, "dns": d.DNS, "allowed ips": d.ClientAllowedIPs,
 		// IPv6 endpoints are written as [addr]:port; the brackets are fine here.
 		"endpoint": strings.NewReplacer("[", "", "]", "").Replace(d.Endpoint),
 	} {

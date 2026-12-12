@@ -210,6 +210,7 @@ function start() {
   showApp();
   readHash();
   showView(S.view, true);
+  loadRouteModes().then(() => { renderIfaceHead(); });
   loadInterfaces();
 }
 
@@ -342,6 +343,7 @@ function renderIfaceHead() {
     ['Podsíť', escHtml(i.subnet)],
     ['Adresa serveru', escHtml(i.address || '')],
     ['DNS', escHtml(i.dns || '')],
+    ['Směrování', escHtml(routeLabel(i.route_mode)) + (i.routes ? ` <span class="t-mono t-small">+ ${escHtml(i.routes)}</span>` : '')],
     ['Klíč serveru', i.server_public_key
       ? `<button class="copyable" data-action="copy-text" data-text="${escHtml(i.server_public_key)}" title="Kopírovat celý klíč">${escHtml(i.server_public_key.slice(0, 10))}…</button>` : ''],
   ].filter(m => m[1] !== '');
@@ -549,6 +551,7 @@ function renderDrawer() {
       <h3>Údaje</h3>
       <dl class="kv">
         <dt>Adresa v tunelu</dt><dd class="t-mono">${escHtml(p.allowed_ips)}</dd>
+        <dt>Směrování</dt><dd>${escHtml(routeLabel(p.route_mode || S.ifaces[S.iface]?.route_mode))}${p.route_mode ? '' : ' <span class="muted">(podle interface)</span>'}${p.routes ? `<br><span class="t-mono t-small">${escHtml(p.routes)}</span>` : ''}</dd>
         <dt>Platnost</dt><dd>${p.expires_at ? escHtml(fmtDate(p.expires_at)) + ' · ' + expiryHtml(p) : '<span class="exp-none">bez omezení</span>'}</dd>
         <dt>Klíč</dt><dd>${keyTag(p)}</dd>
         <dt>Veřejný klíč</dt><dd class="key"><code>${escHtml(p.public_key)}</code><button class="icon-btn" data-action="copy-text" data-text="${escHtml(p.public_key)}" aria-label="Kopírovat veřejný klíč"><svg><use href="#i-copy"/></svg></button></dd>
@@ -630,6 +633,7 @@ function openAdd() {
   ['new-peer-name', 'new-peer-notes', 'new-peer-expires', 'new-peer-pubkey'].forEach(i => $(i).value = '');
   $('add-iface').textContent = 'na ' + S.iface;
   $('add-peer-error').textContent = '';
+  renderRoutePicker('new-peer-route', { inherit: S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full' });
   openDialog('add-peer-modal');
   $('new-peer-name').focus();
 }
@@ -643,6 +647,7 @@ async function addPeer(e) {
   if (exp) body.expires_at = new Date(exp).toISOString();
   const pub = $('new-peer-pubkey').value.trim();
   if (pub) body.public_key = pub;
+  Object.assign(body, readRoutePicker('new-peer-route'));
   const done = busy($('add-peer-btn'), 'Přidávám…');
   try {
     const p = await apiJSON(`/interfaces/${encodeURIComponent(S.iface)}/peers`, { method: 'POST', body: JSON.stringify(body) });
@@ -663,6 +668,8 @@ function openEdit(id) {
   $('edit-peer-notes').value = p.notes || '';
   $('edit-peer-expires').value = p.expires_at ? toLocalInput(new Date(p.expires_at)) : '';
   $('edit-peer-error').textContent = '';
+  renderRoutePicker('edit-peer-route', { value: p.route_mode || '', routes: p.routes || '',
+    inherit: S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full' });
   openDialog('edit-peer-modal');
   $('edit-peer-name').focus();
 }
@@ -673,7 +680,7 @@ async function savePeer(e) {
   const name = $('edit-peer-name').value.trim();
   if (!name) { $('edit-peer-error').textContent = 'Jméno je povinné.'; return; }
   const exp = $('edit-peer-expires').value;
-  const body = { name, notes: $('edit-peer-notes').value, expires_at: exp ? new Date(exp).toISOString() : null };
+  const body = { name, notes: $('edit-peer-notes').value, expires_at: exp ? new Date(exp).toISOString() : null, ...readRoutePicker('edit-peer-route') };
   const done = busy($('edit-peer-btn'), 'Ukládám…');
   try {
     await apiJSON(peerPath(id), { method: 'PATCH', body: JSON.stringify(body) });
@@ -915,11 +922,100 @@ async function downloadBackup() {
   } catch (e) { if (errText(e)) toast(errText(e), true); }
 }
 
+// ── Route modes (what the client sends into the tunnel) ───────────────────
+
+async function loadRouteModes() {
+  if (S.routeModes) return S.routeModes;
+  try { S.routeModes = await apiJSON('/route-modes'); } catch { S.routeModes = null; }
+  return S.routeModes;
+}
+const routeInfo = m => (S.routeModes?.modes || []).find(x => x.mode === m);
+const ROUTES_USED = { split: 'Sítě navíc, které jdou přes VPN', full_lan: 'Soukromé sítě, které přesto jdou přes VPN', custom: 'Sítě, které jdou přes VPN (povinné)' };
+
+// renderRoutePicker fills a .route-picker container. inherit: the mode the
+// "" option stands for (null = no inherit option, e.g. on the interface).
+async function renderRoutePicker(id, { value = '', inherit = null, allowCustom = true, routes = '', routesNote = '' } = {}) {
+  const el = $(id);
+  await loadRouteModes();
+  if (!S.routeModes) { el.innerHTML = '<p class="hint">Režimy směrování se nepodařilo načíst.</p>'; return; }
+  const modes = S.routeModes.modes.filter(m => allowCustom || m.mode !== 'custom');
+  if (inherit === null && !value) value = S.routeModes.default;
+  el.dataset.inherit = inherit || '';
+  el.dataset.routesNote = routesNote;
+  const opt = (v, label, summary) => `<label class="route-opt"><input type="radio" name="${id}-mode" value="${escHtml(v)}"${v === value ? ' checked' : ''}><span><strong>${escHtml(label)}</strong><small>${escHtml(summary)}</small></span></label>`;
+  el.innerHTML = `
+    <div class="route-opts">
+      ${inherit !== null ? opt('', 'Podle nastavení interface', 'Teď: ' + (routeInfo(inherit)?.label || inherit) + '. Změní se, když změníš výchozí režim interface.') : ''}
+      ${modes.map(m => opt(m.mode, m.label, m.summary)).join('')}
+    </div>
+    <div class="route-details" aria-live="polite"></div>
+    <div class="route-routes-wrap">
+      <label for="${id}-routes" class="route-routes-label"></label>
+      <input type="text" id="${id}-routes" class="mono route-routes" placeholder="192.168.1.0/24, 10.20.0.0/16" autocomplete="off" spellcheck="false" value="${escHtml(routes)}">
+      <p class="hint route-routes-hint"></p>
+    </div>`;
+  updateRoutePicker(el);
+}
+
+function updateRoutePicker(el) {
+  const sel = el.querySelector('input[type=radio]:checked');
+  const chosen = sel ? sel.value : '';
+  const eff = chosen || el.dataset.inherit || S.routeModes?.default;
+  const info = routeInfo(eff);
+  el.querySelector('.route-details').innerHTML = info
+    ? `<p class="route-details-h">Jak se to bude chovat${chosen ? '' : ' (režim interface)'}:</p><ul>${info.details.map(d => `<li>${escHtml(d)}</li>`).join('')}</ul>` : '';
+  const wrap = el.querySelector('.route-routes-wrap');
+  wrap.classList.toggle('hidden', !ROUTES_USED[eff]);
+  el.querySelector('.route-routes-label').textContent = ROUTES_USED[eff] || '';
+  el.querySelector('.route-routes-hint').textContent = (eff === 'custom'
+    ? 'Přesný výčet sítí v CIDR oddělených čárkou. Nic dalšího se nepřidá.'
+    : eff === 'full_lan'
+      ? 'Např. firemní síť 192.168.50.0/24 za serverem. Podsíť VPN a sítě za ostatními peery se přidají samy.'
+      : 'CIDR oddělené čárkou. Podsíť VPN a sítě za ostatními peery (site-to-site) se přidají samy.') + (el.dataset.routesNote ? ' ' + el.dataset.routesNote : '');
+}
+
+function readRoutePicker(id) {
+  const el = $(id);
+  const sel = el.querySelector('input[type=radio]:checked');
+  const routesEl = el.querySelector('.route-routes');
+  return { route_mode: sel ? sel.value : '', routes: routesEl ? routesEl.value.trim() : '' };
+}
+
+function routeLabel(mode) {
+  const i = routeInfo(mode || S.routeModes?.default);
+  return i ? i.label : (mode || '');
+}
+
+function openIfaceEdit() {
+  const i = S.ifaces[S.iface];
+  if (!i) return;
+  $('iface-edit-name').textContent = i.name;
+  $('iface-edit-dns').value = i.dns || '';
+  $('iface-edit-error').textContent = '';
+  renderRoutePicker('iface-edit-route', { value: i.route_mode || '', allowCustom: false, routes: i.routes || '',
+    routesNote: 'Platí pro všechny peery tohoto interface v daném režimu.' });
+  openDialog('iface-edit-modal');
+}
+async function saveIfaceEdit(e) {
+  e.preventDefault();
+  const r = readRoutePicker('iface-edit-route');
+  const body = { dns: $('iface-edit-dns').value.trim(), route_mode: r.route_mode, routes: r.routes };
+  const done = busy($('iface-edit-btn-save'), 'Ukládám…');
+  try {
+    await apiJSON(`/interfaces/${encodeURIComponent(S.iface)}`, { method: 'PATCH', body: JSON.stringify(body) });
+    closeDialog('iface-edit-modal');
+    toast('Uloženo. Klienti si musí stáhnout novou konfiguraci.');
+    loadInterfaces();
+  } catch (err) { $('iface-edit-error').textContent = errText(err); }
+  finally { done(); }
+}
+
 // ── New interface ─────────────────────────────────────────────────────────
 
 function openIfaceAdd() {
   ['iface-name', 'iface-port', 'iface-subnet', 'iface-endpoint', 'iface-dns'].forEach(i => $(i).value = '');
   $('iface-error').textContent = '';
+  renderRoutePicker('iface-route', { allowCustom: false, routesNote: 'Platí pro všechny peery tohoto interface v daném režimu.' });
   openDialog('iface-modal');
   $('iface-name').focus();
 }
@@ -928,6 +1024,7 @@ async function addIface(e) {
   const body = {
     name: $('iface-name').value.trim(), subnet: $('iface-subnet').value.trim(),
     endpoint: $('iface-endpoint').value.trim(), dns: $('iface-dns').value.trim(),
+    ...readRoutePicker('iface-route'),
   };
   if ($('iface-port').value) body.listen_port = +$('iface-port').value;
   if (!body.name || !body.subnet || !body.endpoint) { $('iface-error').textContent = 'Název, podsíť a endpoint jsou povinné.'; return; }
@@ -1026,6 +1123,7 @@ const actions = {
   'audit-more': () => { S.audit.limit = Math.min(10000, S.audit.limit + 1000); loadAudit(); },
   'open-add': () => openAdd(),
   'open-iface-add': () => openIfaceAdd(),
+  'open-iface-edit': () => openIfaceEdit(),
   'open-detail': el => openDetail(el.dataset.id),
   'open-edit': el => openEdit(el.dataset.id),
   'open-email': el => openSend('email', el.dataset.id),
@@ -1066,6 +1164,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.addEventListener('change', e => {
     const t = e.target;
+    const picker = t.closest && t.closest('.route-picker');
+    if (picker && t.type === 'radio') { updateRoutePicker(picker); return; }
     if (t.dataset.select) {
       if (t.checked) S.selected.add(t.dataset.select); else S.selected.delete(t.dataset.select);
       t.closest('tr').classList.toggle('is-selected', t.checked);
@@ -1098,6 +1198,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('email-form').addEventListener('submit', e => send('email', e));
   $('threema-form').addEventListener('submit', e => send('threema', e));
   $('iface-form').addEventListener('submit', addIface);
+  $('iface-edit-form').addEventListener('submit', saveIfaceEdit);
   $('confirm-modal').addEventListener('close', () => {
     if (confirmResolve) { confirmResolve($('confirm-modal').returnValue === 'ok'); confirmResolve = null; }
   });

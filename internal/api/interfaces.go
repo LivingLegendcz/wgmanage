@@ -41,6 +41,10 @@ type addInterfaceRequest struct {
 	ListenPort int    `json:"listen_port"`
 	Endpoint   string `json:"endpoint"`
 	DNS        string `json:"dns,omitempty"`
+	// Default route mode of client configs and extra networks behind the
+	// server (see model.RouteMode).
+	RouteMode string `json:"route_mode,omitempty"`
+	Routes    string `json:"routes,omitempty"`
 }
 
 func (r addInterfaceRequest) validate() error {
@@ -58,6 +62,15 @@ func (r addInterfaceRequest) validate() error {
 	}
 	if err := validate.DNS(r.DNS); err != nil {
 		return err
+	}
+	if err := model.ValidateRouteMode(r.RouteMode); err != nil {
+		return err
+	}
+	if model.RouteMode(r.RouteMode) == model.RouteCustom {
+		return fmt.Errorf("route_mode custom is only available per peer")
+	}
+	if _, err := model.NormalizeRoutes(r.Routes); err != nil {
+		return fmt.Errorf("routes: %w", err)
 	}
 	if r.ListenPort != 0 {
 		if err := validate.Port(strconv.Itoa(r.ListenPort)); err != nil {
@@ -80,6 +93,7 @@ func (h *InterfacesHandler) Add(w http.ResponseWriter, r *http.Request) {
 	if req.ListenPort == 0 {
 		req.ListenPort = 51820
 	}
+	routes, _ := model.NormalizeRoutes(req.Routes) // validated above
 
 	// Refuse existing interfaces BEFORE generating a key: storing a new
 	// server key first used to overwrite the key of a running interface.
@@ -116,6 +130,8 @@ func (h *InterfacesHandler) Add(w http.ResponseWriter, r *http.Request) {
 		ListenPort:      req.ListenPort,
 		Endpoint:        req.Endpoint,
 		DNS:             req.DNS,
+		RouteMode:       req.RouteMode,
+		Routes:          routes,
 		ServerPublicKey: kp.PublicKey,
 	}
 	if err := h.peers.AddInterface(req.Name, iface); err != nil {
@@ -176,4 +192,80 @@ func (h *InterfacesHandler) Status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOK(w, stats)
+}
+
+type patchInterfaceRequest struct {
+	DNS       *string `json:"dns,omitempty"`
+	RouteMode *string `json:"route_mode,omitempty"`
+	Routes    *string `json:"routes,omitempty"`
+}
+
+// Patch changes the settings that only go into client configs: DNS, the
+// default route mode and the networks behind the server. Existing clients
+// keep their config until they download a new one.
+func (h *InterfacesHandler) Patch(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "iface")
+	var req patchInterfaceRequest
+	if err := decodeJSON(r, &req); err != nil {
+		jsonError(w, err, http.StatusBadRequest)
+		return
+	}
+	if req.DNS != nil {
+		if err := validate.DNS(*req.DNS); err != nil {
+			jsonError(w, err, http.StatusBadRequest)
+			return
+		}
+	}
+	if req.RouteMode != nil {
+		if err := model.ValidateRouteMode(*req.RouteMode); err != nil {
+			jsonError(w, err, http.StatusBadRequest)
+			return
+		}
+		if model.RouteMode(*req.RouteMode) == model.RouteCustom {
+			jsonError(w, fmt.Errorf("route_mode custom is only available per peer"), http.StatusBadRequest)
+			return
+		}
+	}
+	if req.Routes != nil {
+		norm, err := model.NormalizeRoutes(*req.Routes)
+		if err != nil {
+			jsonError(w, fmt.Errorf("routes: %w", err), http.StatusBadRequest)
+			return
+		}
+		req.Routes = &norm
+	}
+	var out model.Interface
+	found := false
+	err := h.peers.SaveBatch(func(pf *store.PeersFile) bool {
+		iface, ok := pf.Interfaces[name]
+		if !ok {
+			return false
+		}
+		found = true
+		if req.DNS != nil {
+			iface.DNS = *req.DNS
+		}
+		if req.RouteMode != nil {
+			iface.RouteMode = *req.RouteMode
+		}
+		if req.Routes != nil {
+			iface.Routes = *req.Routes
+		}
+		out = *iface
+		return true
+	})
+	if err != nil {
+		jsonError(w, err, http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		jsonError(w, fmt.Errorf("interface %s not found", name), http.StatusNotFound)
+		return
+	}
+	jsonOK(w, out)
+}
+
+// RouteModes returns the route modes with their explanations (for the UI).
+func RouteModes(w http.ResponseWriter, r *http.Request) {
+	jsonOK(w, map[string]any{"default": model.DefaultRouteMode, "modes": model.AllRouteModeInfo()})
 }

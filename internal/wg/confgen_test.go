@@ -309,6 +309,9 @@ func FuzzRenderClientConf(f *testing.F) {
 			if t == "" || t == "[Interface]" || t == "[Peer]" {
 				continue
 			}
+			if strings.HasPrefix(t, "# ") && !strings.Contains(t, "=") {
+				continue // route mode explanation (constant text)
+			}
 			k, _, ok := strings.Cut(t, "=")
 			if !ok || !allowed[strings.ToLower(strings.TrimSpace(k))] {
 				panic("unexpected line in client config: " + line)

@@ -70,6 +70,7 @@
     <div class="iface-head" id="iface-head">
       <h1 id="iface-title" class="iface-name">—</h1>
       <dl class="iface-meta" id="iface-meta"></dl>
+      <button class="btn btn-ghost btn-sm" data-action="open-iface-edit" id="iface-edit-btn">Nastavení klientů</button>
     </div>
 
     <div class="stats" id="stats"></div>
@@ -167,7 +168,7 @@
 </dialog>
 
 <!-- ── Add peer ───────────────────────────────────────────────────── -->
-<dialog id="add-peer-modal" class="modal" aria-labelledby="add-title">
+<dialog id="add-peer-modal" class="modal modal-wide" aria-labelledby="add-title">
   <form method="dialog" id="add-peer-form" novalidate>
     <h2 id="add-title">Nový peer <span class="muted" id="add-iface"></span></h2>
     <div class="field">
@@ -191,6 +192,10 @@
       <input type="datetime-local" id="new-peer-expires" aria-label="Platnost do">
       <p class="hint">Prázdné pole znamená neomezenou platnost. Po vypršení se peer automaticky odpojí.</p>
     </fieldset>
+    <fieldset class="field">
+      <legend>Směrování provozu</legend>
+      <div id="new-peer-route" class="route-picker"></div>
+    </fieldset>
     <details class="advanced">
       <summary>Vlastní veřejný klíč</summary>
       <div class="field">
@@ -209,7 +214,7 @@
 </dialog>
 
 <!-- ── Edit peer ──────────────────────────────────────────────────── -->
-<dialog id="edit-peer-modal" class="modal" aria-labelledby="edit-title">
+<dialog id="edit-peer-modal" class="modal modal-wide" aria-labelledby="edit-title">
   <form method="dialog" id="edit-peer-form" novalidate>
     <h2 id="edit-title">Upravit peera</h2>
     <input type="hidden" id="edit-peer-id">
@@ -233,6 +238,11 @@
       <input type="datetime-local" id="edit-peer-expires" aria-label="Platnost do">
       <p class="hint">Prázdné pole znamená neomezenou platnost. Prodloužení se počítá od dneška.</p>
     </fieldset>
+    <fieldset class="field">
+      <legend>Směrování provozu</legend>
+      <div id="edit-peer-route" class="route-picker"></div>
+    </fieldset>
+    <p class="hint">Změna směrování platí pro nově staženou konfiguraci. Uživatel si ji musí stáhnout znovu (nový odkaz).</p>
     <p id="edit-peer-error" class="field-error" role="alert"></p>
     <div class="actions">
       <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
@@ -342,7 +352,7 @@
 </dialog>
 
 <!-- ── New interface ──────────────────────────────────────────────── -->
-<dialog id="iface-modal" class="modal" aria-labelledby="iface-modal-title">
+<dialog id="iface-modal" class="modal modal-wide" aria-labelledby="iface-modal-title">
   <form method="dialog" id="iface-form" novalidate>
     <h2 id="iface-modal-title">Nový WireGuard interface</h2>
     <div class="field-row">
@@ -367,10 +377,35 @@
       <label for="iface-dns">DNS pro klienty <span class="optional">nepovinné</span></label>
       <input type="text" id="iface-dns" class="mono" placeholder="1.1.1.1" autocomplete="off">
     </div>
+    <fieldset class="field">
+      <legend>Výchozí směrování klientů</legend>
+      <div id="iface-route" class="route-picker"></div>
+    </fieldset>
     <p id="iface-error" class="field-error" role="alert"></p>
     <div class="actions">
       <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
       <button type="submit" class="btn btn-primary" id="iface-btn">Vytvořit</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ── Interface client settings ─────────────────────────────────── -->
+<dialog id="iface-edit-modal" class="modal modal-wide" aria-labelledby="iface-edit-title">
+  <form method="dialog" id="iface-edit-form" novalidate>
+    <h2 id="iface-edit-title">Nastavení klientů <span class="muted" id="iface-edit-name"></span></h2>
+    <p class="lead">Platí pro konfigurace, které se vygenerují od teď. Kdo už konfiguraci má, musí si stáhnout novou. Peer s vlastním režimem si ho ponechá.</p>
+    <div class="field">
+      <label for="iface-edit-dns">DNS pro klienty <span class="optional">nepovinné</span></label>
+      <input type="text" id="iface-edit-dns" class="mono" placeholder="1.1.1.1" autocomplete="off">
+    </div>
+    <fieldset class="field">
+      <legend>Výchozí směrování klientů</legend>
+      <div id="iface-edit-route" class="route-picker"></div>
+    </fieldset>
+    <p id="iface-edit-error" class="field-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
+      <button type="submit" class="btn btn-primary" id="iface-edit-btn-save">Uložit</button>
     </div>
   </form>
 </dialog>

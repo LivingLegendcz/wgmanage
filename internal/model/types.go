@@ -17,7 +17,13 @@ type Interface struct {
 	// first host of Subnet. The allocator never hands it out to a client.
 	Address         string `yaml:"address,omitempty" json:"address,omitempty"`
 	ServerPublicKey string `yaml:"server_public_key,omitempty" json:"server_public_key,omitempty"`
-	Peers           []Peer `yaml:"peers"             json:"peers"`
+	// RouteMode is the default route mode of client configs of this
+	// interface (see RouteMode; "" = DefaultRouteMode). Routes are extra
+	// networks behind the server that clients send into the tunnel in the
+	// split and full_lan modes (comma separated CIDR).
+	RouteMode string `yaml:"route_mode,omitempty" json:"route_mode,omitempty"`
+	Routes    string `yaml:"routes,omitempty"     json:"routes,omitempty"`
+	Peers     []Peer `yaml:"peers"             json:"peers"`
 }
 
 type Peer struct {
@@ -37,6 +43,12 @@ type Peer struct {
 	// client (browser on the claim page, or a public key supplied via the
 	// API). The server then never had the private key.
 	KeyOrigin string `yaml:"key_origin,omitempty" json:"key_origin,omitempty"`
+	// RouteMode of this peer's client config ("" = the interface's). Routes
+	// are extra networks the client sends into the tunnel (split, full_lan),
+	// or the whole list in the custom mode. They only change the client
+	// config, not what the server routes to the peer (that is AllowedIPs).
+	RouteMode string `yaml:"route_mode,omitempty" json:"route_mode,omitempty"`
+	Routes    string `yaml:"routes,omitempty"     json:"routes,omitempty"`
 }
 
 // KeyOriginClient marks peers whose private key only the client knows.
