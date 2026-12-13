@@ -445,12 +445,15 @@ func (v *verifier) feed(r io.Reader, file string) bool {
 	for sc.Scan() {
 		line++
 		raw := sc.Bytes()
-		if len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
 		var e Entry
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return fail(v.seq+1, "neplatný JSON: "+err.Error())
+		}
+		// Every line is exactly what append wrote (json.Marshal of the
+		// entry): no blank lines and no extra whitespace or fields, which
+		// could pad a file without changing the chain (see VerifyWith).
+		if canon, err := json.Marshal(e); err != nil || !bytes.Equal(canon, raw) {
+			return fail(e.Seq, "řádek není v původním tvaru (prázdný řádek, mezery navíc nebo cizí pole)")
 		}
 		if v.res.Entries == 0 && e.Seq != 1 {
 			if !v.opts.AllowAnchor {

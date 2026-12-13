@@ -62,9 +62,14 @@ journalu (zpráva "audit" se seq a hash), mimo datový adresář. Porovnej s ní
 
   wgmanage audit verify --from-journal
 
-nebo ručně (textový formát logu, pro log.format = "json" použij -g '"msg":"audit"'):
+nebo ručně (log.format = "json", výchozí):
 
-  journalctl -u wgmanage -o cat -g 'msg=audit ' | tail -n 1
+  journalctl -u wgmanage -o cat -g '^\{"time":"[^"]*","level":"INFO","msg":"audit",' | tail -n 1
+
+pro log.format = "text":
+
+  journalctl -u wgmanage -o cat -g '^time=\S+ level=INFO msg=audit ' | tail -n 1
+
   wgmanage audit verify --expect-seq <seq> --expect-hash <hash>`,
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			file, _ := cmd.Flags().GetString("file")
@@ -172,21 +177,36 @@ nebo ručně (textový formát logu, pro log.format = "json" použij -g '"msg":"
 }
 
 // auditJournalPattern matches the journal lines of audit entries in both log
-// formats: text (msg=audit ...) and JSON ("msg":"audit").
-const auditJournalPattern = `msg=audit |"msg":"audit"`
+// formats, anchored at the start of the line: other lines may contain this
+// text inside a value (e.g. a request path in the text format).
+const auditJournalPattern = `^time=\S+ level=INFO msg=audit |^\{"time":"[^"]*","level":"INFO","msg":"audit",`
+
+// auditJournalScan is how many of the newest matching lines are tried.
+const auditJournalScan = 200
 
 // lastAuditFromJournal returns the seq and hash of the newest audit entry
 // that the service unit wrote to the journal.
 func lastAuditFromJournal(unit string) (uint64, string, error) {
-	out, err := exec.Command("journalctl", "-u", unit, "-o", "cat", "--no-pager", "-r", "-n", "1", "-g", auditJournalPattern).Output()
+	out, err := exec.Command("journalctl", "-u", unit, "-o", "cat", "--no-pager", "-r",
+		"-n", strconv.Itoa(auditJournalScan), "-g", auditJournalPattern).Output()
 	if err != nil {
 		return 0, "", fmt.Errorf("journalctl: %w", err)
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	if line == "" {
-		return 0, "", fmt.Errorf("journal jednotky %s neobsahuje žádný záznam audit logu", unit)
+	return newestAuditJournalEntry(strings.Split(string(out), "\n"), unit)
+}
+
+// newestAuditJournalEntry returns seq and hash of the first line (newest
+// first) that is a real audit entry.
+func newestAuditJournalEntry(lines []string, unit string) (uint64, string, error) {
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if seq, hash, err := parseAuditJournalLine(line); err == nil {
+			return seq, hash, nil
+		}
 	}
-	return parseAuditJournalLine(line)
+	return 0, "", fmt.Errorf("journal jednotky %s neobsahuje žádný záznam audit logu", unit)
 }
 
 // parseAuditJournalLine reads seq and hash from one journal line of an audit
@@ -206,7 +226,7 @@ func parseAuditJournalLine(line string) (uint64, string, error) {
 		seq, hash = v.Seq, v.Hash
 	} else {
 		kv := parseLogfmt(line)
-		if kv["msg"] != "audit" {
+		if !strings.HasPrefix(line, "time=") || kv["msg"] != "audit" {
 			return 0, "", fmt.Errorf("nerozpoznaný řádek journalu: %q", line)
 		}
 		seq, _ = strconv.ParseUint(kv["seq"], 10, 64)

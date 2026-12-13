@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -44,5 +45,38 @@ func TestParseAuditJournalLineFromSlog(t *testing.T) {
 		if err != nil || seq != 7 || hash != h {
 			t.Errorf("json=%v: seq=%d hash=%s err=%v (%s)", json, seq, hash, err, buf.String())
 		}
+	}
+}
+
+// The journal pattern is anchored at the start of the line: a request path
+// that contains the same text (logged by the HTTP logger) does not match,
+// and among matching lines the newest real audit entry is used.
+func TestAuditJournalPatternAnchored(t *testing.T) {
+	re := regexp.MustCompile(auditJournalPattern)
+	h := strings.Repeat("ab", 32)
+	fake := strings.Repeat("cd", 32)
+	var real []string
+	for _, json := range []bool{false, true} {
+		var buf bytes.Buffer
+		var hd slog.Handler = slog.NewTextHandler(&buf, nil)
+		if json {
+			hd = slog.NewJSONHandler(&buf, nil)
+		}
+		lg := slog.New(hd)
+		lg.Info("http", "method", "GET", "path", "/x msg=audit seq=99 hash="+fake, "status", 404)
+		lg.Info("http", "path", `/x","level":"INFO","msg":"audit","seq":99`)
+		lg.Info("audit", "action", "peer.create", "seq", uint64(5), "hash", h)
+		lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		for i, line := range lines {
+			if got, want := re.MatchString(line), i == len(lines)-1; got != want {
+				t.Errorf("json=%v: match(%q) = %v", json, line, got)
+			}
+		}
+		real = append(real, lines[len(lines)-1])
+	}
+	// Newest first, with a non-entry line that still matched first.
+	seq, hash, err := newestAuditJournalEntry(append([]string{`time=x level=INFO msg=audit seq=1`}, real...), "wgmanage")
+	if err != nil || seq != 5 || hash != h {
+		t.Fatalf("seq=%d hash=%s err=%v", seq, hash, err)
 	}
 }
