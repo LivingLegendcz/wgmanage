@@ -102,15 +102,65 @@ func TestForeignKeysSurviveRestart(t *testing.T) {
 	if err := r.CheckClientKey("wg0", other.PublicKey); err != nil {
 		t.Fatalf("other key after restart: %v", err)
 	}
-	// A peer added while down is managed and written to the peers file, so
-	// wg-quick loads it at boot.
+	// A peer added while down is taken over only once the kernel is read.
 	secrets.Set("n", &model.Secret{PresharedKey: other.PresharedKey})
 	if _, err := peers.AddPeerAutoIP("wg0", model.Peer{ID: "n", Name: "new", PublicKey: other.PublicKey, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	r.SyncConf("wg0")
-	if !fileHas(t, PeersFilePath(dir, "wg0"), other.PublicKey) {
-		t.Fatal("peer added while down missing from the peers file")
+	if fileHas(t, PeersFilePath(dir, "wg0"), other.PublicKey) {
+		t.Fatal("peer added while down written to the peers file before the kernel was read")
+	}
+	k.down = false
+	if err := r.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := k.peers[other.PublicKey]; !ok || !fileHas(t, PeersFilePath(dir, "wg0"), other.PublicKey) {
+		t.Fatal("peer added while down not configured once the interface is up")
+	}
+}
+
+// The saved foreign keys can be stale: a hand-configured peer added to
+// wg0.conf while the interface was down is not in them. Its key, accepted
+// while down (claim link or hand-edited peers.yaml), is not taken over when
+// wg-quick brings the interface up.
+func TestStaleForeignKeysDoNotHandOverNewHandPeer(t *testing.T) {
+	dir := t.TempDir()
+	secrets, _ := store.NewSecretStore(dir, testMaster)
+	peers := store.NewPeerStore(dir)
+	peers.AddInterface("wg0", model.Interface{Name: "wg0", Subnet: "10.10.0.0/24"})
+	// Saved by an earlier run, before the admin added the new hand peer.
+	if err := WriteForeignKeys(dir, "wg0", []byte(keysContent(foreignKeysHeader, map[string]bool{}))); err != nil {
+		t.Fatal(err)
+	}
+	hand := mustKP(t)
+	k := &switchKernel{fakeKernel: fakeKernel{peers: map[string]PeerStats{}}, down: true}
+	r := NewReconciler(k, peers, secrets, dir)
+	r.Reconcile()
+	if err := r.CheckClientKey("wg0", hand.PublicKey); err != nil {
+		t.Fatalf("stale snapshot cannot know the new hand key: %v", err)
+	}
+	evil := mustKP(t)
+	secrets.Set("e", &model.Secret{PresharedKey: evil.PresharedKey})
+	if _, err := peers.AddPeerAutoIP("wg0", model.Peer{ID: "e", Name: "evil", PublicKey: hand.PublicKey, Enabled: true, KeyOrigin: model.KeyOriginClient}); err != nil {
+		t.Fatal(err)
+	}
+	r.SyncConf("wg0")
+	if fileHas(t, ManagedKeysPath(dir, "wg0"), hand.PublicKey) || fileHas(t, PeersFilePath(dir, "wg0"), hand.PublicKey) {
+		t.Fatal("key taken over while the kernel could not be read")
+	}
+
+	// wg-quick up loads the new hand peer from wg0.conf.
+	k.down = false
+	k.peers[hand.PublicKey] = PeerStats{PublicKey: hand.PublicKey, AllowedIPs: []string{"10.20.0.0/24"}, PresharedKey: hand.PresharedKey}
+	r.Reconcile()
+	if got := k.peers[hand.PublicKey]; got.PresharedKey != hand.PresharedKey || got.AllowedIPs[0] != "10.20.0.0/24" {
+		t.Fatalf("hand-configured peer changed: %+v", got)
+	}
+	peers.UpdatePeer("wg0", "e", func(p *model.Peer) error { p.Enabled = false; return nil })
+	r.Reconcile()
+	if _, ok := k.peers[hand.PublicKey]; !ok {
+		t.Fatal("hand-configured peer removed after the declared peer was disabled")
 	}
 }
 
