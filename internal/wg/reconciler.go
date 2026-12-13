@@ -122,8 +122,13 @@ func (r *Reconciler) SyncConf(ifaceName string) error {
 		managed := r.rememberManaged(ifaceName, iface, r.unmanagedKeys(ifaceName, stats), true)
 		r.observeForeign(ifaceName, stats, managed)
 	} else {
-		keys, known := r.knownForeign(ifaceName)
-		r.rememberManaged(ifaceName, iface, keys, known)
+		// No new key is taken over until the kernel can be read: the saved
+		// foreign keys may be stale (a hand-configured peer added to
+		// wg0.conf while the interface was down is not in them). The new
+		// peer stays out of the peers file and is configured by the first
+		// reconcile that reads the kernel (the monitor reconciles when the
+		// interface comes up).
+		r.rememberManaged(ifaceName, iface, nil, false)
 	}
 	return r.syncPeersFile(ifaceName, iface)
 }
@@ -150,7 +155,9 @@ func (r *Reconciler) syncPeersFile(ifaceName string, iface *model.Interface) err
 // wg0.conf): configuring it would rewrite that peer and later remove it.
 // When the kernel cannot be read, the foreign peers seen last (in this
 // process or saved in the foreign-keys file) are used; when none were ever
-// seen, the key is refused with ErrKernelStateUnknown.
+// seen, the key is refused with ErrKernelStateUnknown. The saved keys may be
+// stale, so an accepted key is still taken over only by a reconcile that
+// reads the kernel (see rememberManaged).
 func (r *Reconciler) CheckClientKey(ifaceName, pub string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -279,7 +286,7 @@ func (r *Reconciler) IPConflicts(ifaceName string, iface *model.Interface) map[s
 
 // rememberManaged records the declared keys of iface as managed, except keys
 // in unmanaged (and no new key at all when adoptNew is false: the kernel
-// could not be read and its hand-configured peers are not known): those belong to peers in the kernel that wgmanage does not
+// could not be read): those belong to peers in the kernel that wgmanage does not
 // manage (hand-configured peers), and declaring their key in peers.yaml must
 // not hand them over to wgmanage. Such a declared peer is reported as a
 // conflict and never configured (see model.Interface.IPConflicts). Callers
@@ -349,8 +356,7 @@ func drift(k PeerStats, pc PeerConfig) string {
 func (r *Reconciler) reconcileInterface(ifaceName string, iface *model.Interface) error {
 	stats, err := r.mgr.Stats(ifaceName)
 	if err != nil {
-		keys, known := r.knownForeign(ifaceName)
-		r.rememberManaged(ifaceName, iface, keys, known)
+		r.rememberManaged(ifaceName, iface, nil, false) // see SyncConf
 		return fmt.Errorf("get kernel state: %w", err)
 	}
 	managed := r.rememberManaged(ifaceName, iface, r.unmanagedKeys(ifaceName, stats), true)
