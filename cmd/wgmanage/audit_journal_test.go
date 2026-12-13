@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -78,5 +79,27 @@ func TestAuditJournalPatternAnchored(t *testing.T) {
 	seq, hash, err := newestAuditJournalEntry(append([]string{`time=x level=INFO msg=audit seq=1`}, real...), "wgmanage")
 	if err != nil || seq != 5 || hash != h {
 		t.Fatalf("seq=%d hash=%s err=%v", seq, hash, err)
+	}
+}
+
+// A journal record that journald cut out of a longer line (_LINE_BREAK) or
+// that comes from another unit is never taken as an audit entry.
+func TestJournalMessagesDropSplitRecords(t *testing.T) {
+	h := strings.Repeat("ab", 32)
+	fake := strings.Repeat("cd", 32)
+	rec := func(msg, extra string) string {
+		b, _ := json.Marshal(msg)
+		return `{"MESSAGE":` + string(b) + `,"_SYSTEMD_UNIT":"wgmanage.service"` + extra + `}`
+	}
+	records := []string{
+		rec(`time=2026-12-13T10:00:00.000Z level=INFO msg=audit seq=999 hash=`+fake+` x`, `,"_LINE_BREAK":"line-max"`),
+		`{"MESSAGE":"time=2026-12-13T10:00:00.000Z level=INFO msg=audit seq=998 hash=` + fake + `","_SYSTEMD_UNIT":"other.service"}`,
+		`{"MESSAGE":[116,105,109,101],"_SYSTEMD_UNIT":"wgmanage.service"}`,
+		rec(`time=2026-12-13T09:59:00.000Z level=INFO msg=audit action=peer.create seq=5 hash=`+h, ""),
+	}
+	msgs := journalMessages(records, "wgmanage")
+	seq, hash, err := newestAuditJournalEntry(msgs, "wgmanage")
+	if err != nil || seq != 5 || hash != h {
+		t.Fatalf("seq=%d hash=%s err=%v (messages %q)", seq, hash, err, msgs)
 	}
 }

@@ -180,14 +180,20 @@ func (s *Server) Handler() http.Handler {
 
 // logPath hides claim tokens: a full /claim/<token> path in the journal is a
 // working one-time link.
+// logPathMax bounds a logged request path: an unauthenticated client must
+// not be able to make a log line long enough for journald to split it
+// (LineMax, 48 KiB), because the continuation would start a new journal
+// entry with text the client chose.
+const logPathMax = 512
+
 func logPath(p string) string {
 	if rest, ok := strings.CutPrefix(p, "/claim/"); ok {
 		if _, suffix, found := strings.Cut(rest, "/"); found {
-			return "/claim/***/" + suffix
+			return truncatePath("/claim/***/"+suffix, logPathMax)
 		}
 		return "/claim/***"
 	}
-	return p
+	return truncatePath(p, logPathMax)
 }
 
 func requestLogger(next http.Handler) http.Handler {
