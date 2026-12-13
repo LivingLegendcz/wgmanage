@@ -287,6 +287,9 @@ func (l *Log) append(e *Entry) error {
 		if f, err = l.openForAppend(); err != nil {
 			return err
 		}
+		// The journal (outside the data directory) records where each file
+		// starts, so the start of the log can be checked as well.
+		slog.Info("audit: rotated", "file", RotatedPath(l.path, 1), "last_seq", last.Seq, "next_seq", last.Seq+1)
 	}
 	e.Prev = Genesis
 	e.Seq = 1
@@ -568,7 +571,21 @@ func (l *Log) VerifyWith(opts VerifyOptions) VerifyResult {
 		}
 		return VerifyResult{OK: true}
 	}
+	// A real rotation happens only at maxSize, so every rotated file is at
+	// least that large. Smaller rotated files mean the old history was
+	// removed and the remaining entries spread over the slots.
 	opts.AllowAnchor = l.keep > 0 && rotated == l.keep
+	if opts.AllowAnchor && l.maxSize > 0 {
+		for _, p := range paths[:rotated] {
+			if fi, err := os.Lstat(p); err != nil || fi.Size() < l.maxSize {
+				res := VerifyFiles(paths, l.key, VerifyOptions{AllowAnchor: false, ExpectSeq: opts.ExpectSeq, ExpectHash: opts.ExpectHash})
+				if res.OK && res.FirstSeq == 1 {
+					return res // the full history is still there
+				}
+				return VerifyResult{File: p, Error: fmt.Sprintf("odrotovaný soubor je menší než limit rotace (%d B): starší historie mohla být smazána", l.maxSize)}
+			}
+		}
+	}
 	return VerifyFiles(paths, l.key, opts)
 }
 

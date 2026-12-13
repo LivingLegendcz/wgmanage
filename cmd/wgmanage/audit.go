@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
+	"strconv"
+	"strings"
 
 	"github.com/LivingLegendcz/wgmanage/internal/audit"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
@@ -57,12 +60,25 @@ func auditCmd() *cobra.Command {
 Odstranění posledních záznamů řetězec neporuší. Každý záznam ale jde i do
 journalu (zpráva "audit" se seq a hash), mimo datový adresář. Porovnej s ním:
 
-  journalctl -u wgmanage -g '^audit' -o cat | tail -n 1
+  wgmanage audit verify --from-journal
+
+nebo ručně (textový formát logu, pro log.format = "json" použij -g '"msg":"audit"'):
+
+  journalctl -u wgmanage -o cat -g 'msg=audit ' | tail -n 1
   wgmanage audit verify --expect-seq <seq> --expect-hash <hash>`,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			file, _ := cmd.Flags().GetString("file")
 			expSeq, _ := cmd.Flags().GetUint64("expect-seq")
 			expHash, _ := cmd.Flags().GetString("expect-hash")
+			if unit, _ := cmd.Flags().GetString("from-journal"); unit != "" {
+				if expSeq != 0 || expHash != "" {
+					return fmt.Errorf("--from-journal nejde kombinovat s --expect-seq/--expect-hash")
+				}
+				if expSeq, expHash, err = lastAuditFromJournal(unit); err != nil {
+					return err
+				}
+				fmt.Printf("  Journal (%s): poslední záznam #%d hash %s\n", unit, expSeq, expHash)
+			}
 			if expHash != "" && expSeq == 0 {
 				return fmt.Errorf("--expect-hash potřebuje --expect-seq")
 			}
@@ -110,6 +126,8 @@ journalu (zpráva "audit" se seq a hash), mimo datový adresář. Porovnej s ní
 	verify.Flags().String("file", "", "Soubor k ověření místo <data_dir>/audit.jsonl*, např. ze zálohy")
 	verify.Flags().Uint64("expect-seq", 0, "Číslo záznamu, které log musí obsahovat (poslední seq z journalu)")
 	verify.Flags().String("expect-hash", "", "Hash záznamu --expect-seq (z journalu)")
+	verify.Flags().String("from-journal", "", "Vzít seq a hash posledního záznamu z journalu dané systemd jednotky (např. wgmanage)")
+	verify.Flags().Lookup("from-journal").NoOptDefVal = "wgmanage"
 
 	tail := &cobra.Command{
 		Use:   "tail",
@@ -151,4 +169,98 @@ journalu (zpráva "audit" se seq a hash), mimo datový adresář. Porovnej s ní
 
 	cmd.AddCommand(verify, tail)
 	return cmd
+}
+
+// auditJournalPattern matches the journal lines of audit entries in both log
+// formats: text (msg=audit ...) and JSON ("msg":"audit").
+const auditJournalPattern = `msg=audit |"msg":"audit"`
+
+// lastAuditFromJournal returns the seq and hash of the newest audit entry
+// that the service unit wrote to the journal.
+func lastAuditFromJournal(unit string) (uint64, string, error) {
+	out, err := exec.Command("journalctl", "-u", unit, "-o", "cat", "--no-pager", "-r", "-n", "1", "-g", auditJournalPattern).Output()
+	if err != nil {
+		return 0, "", fmt.Errorf("journalctl: %w", err)
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if line == "" {
+		return 0, "", fmt.Errorf("journal jednotky %s neobsahuje žádný záznam audit logu", unit)
+	}
+	return parseAuditJournalLine(line)
+}
+
+// parseAuditJournalLine reads seq and hash from one journal line of an audit
+// entry, in the text or the JSON log format.
+func parseAuditJournalLine(line string) (uint64, string, error) {
+	var seq uint64
+	var hash string
+	if strings.HasPrefix(line, "{") {
+		var v struct {
+			Msg  string `json:"msg"`
+			Seq  uint64 `json:"seq"`
+			Hash string `json:"hash"`
+		}
+		if err := json.Unmarshal([]byte(line), &v); err != nil || v.Msg != "audit" {
+			return 0, "", fmt.Errorf("nerozpoznaný řádek journalu: %q", line)
+		}
+		seq, hash = v.Seq, v.Hash
+	} else {
+		kv := parseLogfmt(line)
+		if kv["msg"] != "audit" {
+			return 0, "", fmt.Errorf("nerozpoznaný řádek journalu: %q", line)
+		}
+		seq, _ = strconv.ParseUint(kv["seq"], 10, 64)
+		hash = kv["hash"]
+	}
+	if seq == 0 || len(hash) != 64 {
+		return 0, "", fmt.Errorf("řádek journalu neobsahuje seq a hash (starší verze?): %q", line)
+	}
+	return seq, hash, nil
+}
+
+// parseLogfmt splits a slog text line into its top-level key=value pairs.
+// Quoted values (which may contain spaces, '=' or user-controlled text) are
+// kept whole, so text inside a value never shows up as a key. The first
+// occurrence of a key wins.
+func parseLogfmt(line string) map[string]string {
+	out := map[string]string{}
+	for i := 0; i < len(line); {
+		for i < len(line) && line[i] == ' ' {
+			i++
+		}
+		start := i
+		for i < len(line) && line[i] != '=' && line[i] != ' ' {
+			i++
+		}
+		key := line[start:i]
+		if i >= len(line) || line[i] != '=' {
+			continue
+		}
+		i++ // '='
+		var val string
+		if i < len(line) && line[i] == '"' {
+			j := i + 1
+			for j < len(line) && line[j] != '"' {
+				if line[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			if uq, err := strconv.Unquote(line[i:min(j+1, len(line))]); err == nil {
+				val = uq
+			}
+			i = j + 1
+		} else {
+			j := i
+			for j < len(line) && line[j] != ' ' {
+				j++
+			}
+			val = line[i:j]
+			i = j
+		}
+		if _, seen := out[key]; !seen && key != "" {
+			out[key] = val
+		}
+	}
+	return out
 }

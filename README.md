@@ -260,7 +260,7 @@ wgmanage tls fingerprint                              # otisk self-signed certif
 # Audit log
 wgmanage audit tail [-n 50] [--json]                # poslední změny (kdo, odkud, co)
 wgmanage audit verify [--file zaloha/audit.jsonl]   # ověří neporušenost hash řetězce (i odrotované soubory)
-wgmanage audit verify --expect-seq N --expect-hash H # navíc ověří, že log nebyl useknut (seq a hash z journalu)
+wgmanage audit verify --from-journal                # navíc ověří, že log nebyl useknut (seq a hash z journalu)
 
 # Záloha a klíče
 wgmanage backup --out backup-$(date +%Y%m%d).zip
@@ -388,7 +388,7 @@ peery nezačnou být nečinné hned. Dokud je interface dole, monitor nikoho jak
 
 Každá změna přes API, CLI i claim odkaz (vytvoření, úprava, zapnutí/vypnutí, smazání, rotace klíčů, export konfigurace, odeslání, vytvoření/revokace odkazu, záloha, neúspěšné přihlášení) se zapíše do `data_dir/audit.jsonl`: kdo (`api-key`, `cli:<uživatel>`, `claim-link`), odkud (IP, request ID), co a s jakým výsledkem. Do logu se nikdy nedostanou klíče, tokeny ani konfigurace. Každý záznam obsahuje HMAC‑SHA256 (klíč odvozený z `master_secret`) navázaný na předchozí záznam, takže změna, smazání nebo přeházení záznamů se pozná (`wgmanage audit verify`, záložka v UI). Záznamy jdou zároveň do journald (`journalctl -u wgmanage | grep audit`), včetně `seq` a `hash`.
 
-Log se rotuje podle velikosti: při 8 MiB se `audit.jsonl` přesune na `audit.jsonl.1` (starší na `.2` … `.4`, nejstarší se smaže), takže nikdy nezabere víc než asi 40 MiB. Řetězec pokračuje přes soubory a `audit verify` je ověří všechny. Smazání posledních záznamů řetězec neporuší. Odhalí ho porovnání s journalem, který leží mimo datový adresář: vezmi `seq` a `hash` posledního záznamu z `journalctl -u wgmanage -g '^audit' -o cat | tail -n 1` a spusť `wgmanage audit verify --expect-seq <seq> --expect-hash <hash>`.
+Log se rotuje podle velikosti: při 8 MiB se `audit.jsonl` přesune na `audit.jsonl.1` (starší na `.2` … `.4`, nejstarší se smaže), takže nikdy nezabere víc než asi 40 MiB. Řetězec pokračuje přes soubory a `audit verify` je ověří všechny. Smazání posledních záznamů řetězec neporuší. Odhalí ho porovnání s journalem, který leží mimo datový adresář: stačí `sudo wgmanage audit verify --from-journal` (vezme `seq` a `hash` posledního záznamu z journalu jednotky `wgmanage`). Ručně: `journalctl -u wgmanage -o cat -g 'msg=audit ' | tail -n 1` (pro `log.format = "json"` použij `-g '"msg":"audit"'`) a pak `wgmanage audit verify --expect-seq <seq> --expect-hash <hash>`. Odrotované soubory musí mít aspoň velikost limitu rotace, takže smazání starší historie a rozdělení zbytku do menších souborů `verify` také pozná. Každá rotace se zapíše do journalu (`audit: rotated` s `next_seq`).
 
 | Vrstva | Mechanismus |
 |---|---|
