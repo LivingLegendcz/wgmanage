@@ -201,7 +201,7 @@ func requestLogger(next http.Handler) http.Handler {
 		start := time.Now()
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(ww, r)
-		slog.Info("http",
+		requestLogs.log(slog.LevelInfo, "http",
 			"method", truncatePath(r.Method, 32),
 			"path", logPath(r.URL.Path),
 			"status", ww.Status(),

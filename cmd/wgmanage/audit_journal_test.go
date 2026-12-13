@@ -77,7 +77,11 @@ func TestAuditJournalPatternAnchored(t *testing.T) {
 		real = append(real, lines[len(lines)-1])
 	}
 	// Newest first, with a non-entry line that still matched first.
-	seq, hash, err := newestAuditJournalEntry(append([]string{`time=x level=INFO msg=audit seq=1`}, real...), "wgmanage")
+	lines := []journalLine{{msg: `time=x level=INFO msg=audit seq=1`}}
+	for _, r := range real {
+		lines = append(lines, journalLine{msg: r})
+	}
+	seq, hash, _, err := newestAuditJournalEntry(lines, "wgmanage")
 	if err != nil || seq != 5 || hash != h {
 		t.Fatalf("seq=%d hash=%s err=%v", seq, hash, err)
 	}
@@ -103,9 +107,9 @@ func TestJournalMessagesDropSplitRecords(t *testing.T) {
 		rec(`time=2026-12-13T09:58:00.000Z level=INFO msg=http method=GET path=/ status=200`, ""),
 	}
 	msgs := journalMessages(records, "wgmanage")
-	seq, hash, err := newestAuditJournalEntry(msgs, "wgmanage")
+	seq, hash, _, err := newestAuditJournalEntry(msgs, "wgmanage")
 	if err != nil || seq != 5 || hash != h {
-		t.Fatalf("seq=%d hash=%s err=%v (messages %q)", seq, hash, err, msgs)
+		t.Fatalf("seq=%d hash=%s err=%v (messages %+v)", seq, hash, err, msgs)
 	}
 }
 
@@ -118,5 +122,16 @@ func TestBoundLogAttr(t *testing.T) {
 		"err", errors.New(strings.Repeat("e", 60000)))
 	if n := buf.Len(); n > 8<<10 {
 		t.Fatalf("log line is %d bytes", n)
+	}
+}
+
+// journald's report that it dropped messages of the unit is recognized.
+func TestFindDropReport(t *testing.T) {
+	out := "Journal started\nSuppressed 12345 messages from wgmanage.service\nSuppressed 3 messages from other.service\n"
+	if got := findDropReport(out, "wgmanage"); got != "Suppressed 12345 messages from wgmanage.service" {
+		t.Fatalf("got %q", got)
+	}
+	if got := findDropReport(out, "nginx.service"); got != "" {
+		t.Fatalf("got %q", got)
 	}
 }
