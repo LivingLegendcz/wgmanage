@@ -196,7 +196,44 @@ func lastAuditFromJournal(unit string) (uint64, string, error) {
 	if err != nil {
 		return 0, "", fmt.Errorf("journalctl: %w", err)
 	}
-	return newestAuditJournalEntry(journalMessages(strings.Split(string(out), "\n"), unit), unit)
+	seq, hash, usec, err := newestAuditJournalEntry(journalMessages(strings.Split(string(out), "\n"), unit), unit)
+	if err != nil {
+		return 0, "", err
+	}
+	// journald drops every message of a unit that exceeds its rate limit,
+	// audit lines included, and reports it afterwards. Newer audit entries
+	// may then be missing from the journal, so the end of the log cannot be
+	// checked against it.
+	dropped, err := journalDroppedSince(unit, usec)
+	if err != nil {
+		return 0, "", err
+	}
+	if dropped != "" {
+		return 0, "", fmt.Errorf("journald po posledním záznamu auditu v journalu (#%d) zahodil zprávy služby (%s): novější záznamy auditu mohou v journalu chybět a konec logu s ním nejde ověřit", seq, dropped)
+	}
+	return seq, hash, nil
+}
+
+// journalDroppedSince returns journald's report that it dropped messages of
+// unit (rate limit) at or after usec (microseconds since the epoch), or "".
+func journalDroppedSince(unit string, usec uint64) (string, error) {
+	out, err := exec.Command("journalctl", "SYSLOG_IDENTIFIER=systemd-journald", "-o", "cat", "--no-pager",
+		"--since", fmt.Sprintf("@%d", usec/1_000_000)).Output()
+	if err != nil {
+		return "", fmt.Errorf("journalctl (systemd-journald): %w", err)
+	}
+	return findDropReport(string(out), unit), nil
+}
+
+// findDropReport returns the first "Suppressed N messages from <unit>" line.
+func findDropReport(out, unit string) string {
+	svc := strings.TrimSuffix(unit, ".service") + ".service"
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "Suppressed ") && strings.Contains(line, " from "+svc) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
 }
 
 var auditJournalRe = regexp.MustCompile(auditJournalPattern)
@@ -209,12 +246,13 @@ var auditJournalRe = regexp.MustCompile(auditJournalPattern)
 // from the same stream has _LINE_BREAK is dropped as well, and so is the
 // oldest record, whose predecessor is not known. Records from another unit
 // and binary messages are dropped.
-func journalMessages(records []string, unit string) []string {
+func journalMessages(records []string, unit string) []journalLine {
 	type rec struct {
 		Message   any    `json:"MESSAGE"`
 		LineBreak string `json:"_LINE_BREAK"`
 		Unit      string `json:"_SYSTEMD_UNIT"`
 		Stream    string `json:"_STREAM_ID"`
+		Realtime  string `json:"__REALTIME_TIMESTAMP"`
 	}
 	var recs []rec
 	for _, r := range records {
@@ -227,7 +265,7 @@ func journalMessages(records []string, unit string) []string {
 		}
 		recs = append(recs, f)
 	}
-	var out []string
+	var out []journalLine
 	for i, f := range recs {
 		if f.LineBreak != "" || i+1 >= len(recs) {
 			continue
@@ -239,24 +277,32 @@ func journalMessages(records []string, unit string) []string {
 			continue
 		}
 		if msg, ok := f.Message.(string); ok && auditJournalRe.MatchString(msg) { // binary messages come as arrays
-			out = append(out, msg)
+			usec, _ := strconv.ParseUint(f.Realtime, 10, 64)
+			out = append(out, journalLine{msg: msg, usec: usec})
 		}
 	}
 	return out
 }
 
+// journalLine is one journal message with its time (µs since the epoch).
+type journalLine struct {
+	msg  string
+	usec uint64
+}
+
 // newestAuditJournalEntry returns seq and hash of the first line (newest
 // first) that is a real audit entry.
-func newestAuditJournalEntry(lines []string, unit string) (uint64, string, error) {
-	for _, line := range lines {
-		if line = strings.TrimSpace(line); line == "" {
+func newestAuditJournalEntry(lines []journalLine, unit string) (uint64, string, uint64, error) {
+	for _, l := range lines {
+		line := strings.TrimSpace(l.msg)
+		if line == "" {
 			continue
 		}
 		if seq, hash, err := parseAuditJournalLine(line); err == nil {
-			return seq, hash, nil
+			return seq, hash, l.usec, nil
 		}
 	}
-	return 0, "", fmt.Errorf("journal jednotky %s neobsahuje žádný záznam audit logu", unit)
+	return 0, "", 0, fmt.Errorf("journal jednotky %s neobsahuje žádný záznam audit logu", unit)
 }
 
 // parseAuditJournalLine reads seq and hash from one journal line of an audit

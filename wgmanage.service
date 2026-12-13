@@ -59,6 +59,12 @@ PrivateNetwork=false
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=wgmanage
+# No journald rate limit for this unit: once exceeded, journald drops every
+# message of the unit for the rest of the interval, the audit lines (seq and
+# hash for `wgmanage audit verify --from-journal`) included. Per-request log
+# lines are sampled by the service itself. Requires systemd >= 240; journal
+# size stays bounded by SystemMaxUse.
+LogRateLimitIntervalSec=0
 
 [Install]
 WantedBy=multi-user.target
