@@ -135,3 +135,14 @@ func TestFindDropReport(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestAdminListenerPublic(t *testing.T) {
+	for addr, want := range map[string]bool{
+		":443": true, "0.0.0.0:443": true, "[::]:443": true, "203.0.113.10:443": true,
+		"10.10.0.1:443": false, "127.0.0.1:8443": false, "[fd00::1]:443": false, "vpn.example:443": false,
+	} {
+		if got := adminListenerPublic(addr); got != want {
+			t.Errorf("adminListenerPublic(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}

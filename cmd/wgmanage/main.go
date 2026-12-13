@@ -128,10 +128,31 @@ func revokePeerTokens(d *deps, peerID string) {
 	}
 }
 
+// adminListenerPublic reports whether the admin listener address is a
+// wildcard or a public address, i.e. not limited to the VPN or the host.
+func adminListenerPublic(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return false // a host name: cannot tell
+	}
+	a = a.Unmap()
+	return a.IsUnspecified() || !(a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast())
+}
+
 // warnStartup logs configuration that works but is probably not intended.
 func warnStartup(cfg *config.Config) {
 	if len(cfg.Auth.AllowedAdminCIDRs) == 0 {
 		slog.Warn("auth.allowed_admin_cidrs is empty — the admin API is reachable by every client that can reach listen_https (including all VPN peers); only the API key protects it")
+	}
+	if adminListenerPublic(cfg.Server.ListenHTTPS) {
+		slog.Warn("listen_https is not bound to a private (VPN) address — the admin UI and API may be reachable from the internet; bind listen_https to the VPN address and serve claim links with listen_public", "listen_https", cfg.Server.ListenHTTPS)
 	}
 	if cfg.Server.ListenPublic == "" {
 		if host, _, err := net.SplitHostPort(cfg.Server.ListenHTTPS); err == nil {
@@ -249,17 +270,22 @@ func serveCmd() *cobra.Command {
 			if cfg.Server.ListenPublic != "" {
 				claimAddr = cfg.Server.ListenPublic
 			}
+			proxies, err := api.ParseTrustedProxies(cfg.Server.TrustedProxies)
+			if err != nil {
+				return err
+			}
 			srv := api.NewServer(api.Options{
 				Peers: d.peers, Secrets: d.secrets, Tokens: d.tokens, Mgr: d.mgr, Recon: d.recon,
 				Activity: d.activity, IdleAfter: cfg.WG.IdleAfter(),
-				Audit:         d.auditLog,
-				APIKey:        cfg.Auth.APIKey,
-				AdminCIDRs:    cfg.Auth.AllowedAdminCIDRs,
-				MasterSecret:  cfg.Server.MasterSecret,
-				PublicBaseURL: api.PublicBaseURL(cfg.Server.PublicHost(), claimAddr, useTLS),
-				TokenTTL:      cfg.WG.TokenTTL(),
-				SMTP:          cfg.SMTP,
-				Threema:       cfg.Threema,
+				Audit:          d.auditLog,
+				APIKey:         cfg.Auth.APIKey,
+				AdminCIDRs:     cfg.Auth.AllowedAdminCIDRs,
+				TrustedProxies: proxies,
+				MasterSecret:   cfg.Server.MasterSecret,
+				PublicBaseURL:  api.PublicBaseURL(cfg.Server.PublicHost(), claimAddr, useTLS),
+				TokenTTL:       cfg.WG.TokenTTL(),
+				SMTP:           cfg.SMTP,
+				Threema:        cfg.Threema,
 			})
 
 			// listen_public=":443" + listen_https="10.10.0.1:443" share one

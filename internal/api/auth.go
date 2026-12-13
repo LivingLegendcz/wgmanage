@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -37,15 +39,92 @@ func BearerAuth(apiKey string) func(http.Handler) http.Handler {
 	}
 }
 
-// clientIP returns the IP of the TCP peer. Forwarding headers such as
-// X-Forwarded-For are deliberately ignored: wgmanage is not deployed behind a
-// trusted reverse proxy, so those headers are attacker controlled.
+// clientIP returns the client's IP: the TCP peer, or behind a trusted
+// reverse proxy the address that proxy reported (see clientIPMiddleware).
+// Forwarding headers from anyone else are attacker controlled and ignored.
 func clientIP(r *http.Request) string {
+	if ip, ok := r.Context().Value(clientIPKey{}).(string); ok {
+		return ip
+	}
+	return peerIP(r)
+}
+
+func peerIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+type clientIPKey struct{}
+
+// ParseTrustedProxies parses server.trusted_proxies (CIDRs or single
+// addresses).
+func ParseTrustedProxies(list []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(list))
+	for _, v := range list {
+		v = strings.TrimSpace(v)
+		p, err := netip.ParsePrefix(v)
+		if err != nil {
+			a, err2 := netip.ParseAddr(v)
+			if err2 != nil {
+				return nil, fmt.Errorf("invalid trusted proxy %q: %w", v, err)
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+func trusted(a netip.Addr, proxies []netip.Prefix) bool {
+	a = a.Unmap().WithZone("")
+	for _, p := range proxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIPMiddleware resolves the client IP once per request. A request
+// from a trusted proxy takes the rightmost address of X-Forwarded-For that
+// is not itself a trusted proxy: each proxy appends the address it received
+// the request from, so everything left of that is what the client sent and
+// cannot be trusted. Without trusted proxies, or for any other peer, the TCP
+// peer is the client. A malformed entry where a proxy should have written
+// an address falls back to the TCP peer.
+func clientIPMiddleware(proxies []netip.Prefix) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ip := peerIP(r)
+			if a, err := netip.ParseAddr(ip); err == nil && len(proxies) > 0 && trusted(a, proxies) {
+				ip = forwardedClient(r.Header.Values("X-Forwarded-For"), proxies, ip)
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ip)))
+		})
+	}
+}
+
+func forwardedClient(headers []string, proxies []netip.Prefix, peer string) string {
+	var hops []string
+	for _, h := range headers {
+		hops = append(hops, strings.Split(h, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			return peer
+		}
+		a = a.Unmap().WithZone("")
+		if !trusted(a, proxies) {
+			return a.String()
+		}
+		peer = a.String()
+	}
+	// Every hop is a trusted proxy: the request came from one of them.
+	return peer
 }
 
 // IPAllowlist restricts access to the given CIDRs.

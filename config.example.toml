@@ -24,6 +24,10 @@ listen_https = "10.10.0.1:443"
 # (jeden socket, požadavky na adresu listen_https dostanou admin rozhraní) — i na cloudu za NAT.
 # listen_public = ":443"
 
+# Reverse proxy před wgmanage (adresy nebo CIDR). Jen od nich se věří X-Forwarded-For.
+# Prázdné = bez proxy: klientem je vždy TCP protistrana (výchozí, doporučeno).
+# trusted_proxies = ["127.0.0.1", "::1"]
+
 # Bez domény se použije self-signed certifikát (otisk je v logu při startu).
 # true = čisté HTTP — API klíč i privátní klíče jdou nešifrovaně, jen pro lokální vývoj!
 # insecure_http = false

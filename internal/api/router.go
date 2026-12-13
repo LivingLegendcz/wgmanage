@@ -3,6 +3,7 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -31,9 +32,12 @@ type Options struct {
 	// Audit receives every change made through the API. Nil disables auditing.
 	Audit *audit.Log
 
-	APIKey       string
-	AdminCIDRs   []string
-	MasterSecret string
+	APIKey     string
+	AdminCIDRs []string
+	// TrustedProxies are reverse proxies whose X-Forwarded-For is believed
+	// (server.trusted_proxies). Empty = the TCP peer is always the client.
+	TrustedProxies []netip.Prefix
+	MasterSecret   string
 	// PublicBaseURL is the scheme://host[:port] under which claim links are
 	// reachable from the internet. Empty = derived from the request.
 	PublicBaseURL string
@@ -67,7 +71,10 @@ func (s *Server) baseRouter() *chi.Mux {
 	r := chi.NewRouter()
 	// NOTE: middleware.RealIP is intentionally NOT used — it trusts
 	// X-Forwarded-For from any client, which bypassed the admin IP allowlist
-	// and the rate limiter.
+	// and the rate limiter. clientIPMiddleware believes it only from
+	// configured proxies, and runs first so every later step sees the same
+	// client IP.
+	r.Use(clientIPMiddleware(s.o.TrustedProxies))
 	r.Use(middleware.RequestID)
 	r.Use(requestLogger)
 	r.Use(middleware.Recoverer)

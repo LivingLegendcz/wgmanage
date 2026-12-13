@@ -41,6 +41,7 @@ func TestLoadRequiresSecrets(t *testing.T) {
 		"spaces master_secret": "[server]\nmaster_secret = \"" + strings.Repeat(" ", 40) + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
 		"bad idle days":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_days = -1\n",
 		"bad idle action":      "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_action = \"delete\"\n",
+		"bad trusted proxy":    "[server]\nmaster_secret = \"" + goodSecret + "\"\ntrusted_proxies = [\"proxy.local\"]\n[auth]\napi_key = \"" + goodKey + "\"\n",
 		"bad threema key":      "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[threema]\nprivate_key = \"xyz\"\n",
 	}
 	for name, body := range cases {
@@ -56,6 +57,9 @@ func TestLoadValid(t *testing.T) {
 	cfg, err := Load(writeCfg(t, "[server]\nmaster_secret = \""+goodSecret+"\"\n[auth]\napi_key = \""+goodKey+"\"\n[wireguard]\ndefault_token_ttl = \"48h\"\nnat_interface = \"ens3\"\n"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := Load(writeCfg(t, "[server]\nmaster_secret = \""+goodSecret+"\"\ntrusted_proxies = [\"127.0.0.1\", \"10.0.0.0/8\", \"::1\"]\n[auth]\napi_key = \""+goodKey+"\"\n")); err != nil {
+		t.Errorf("trusted_proxies: %v", err)
 	}
 	if cfg.WG.TokenTTL() != 48*time.Hour {
 		t.Errorf("TokenTTL = %s", cfg.WG.TokenTTL())
