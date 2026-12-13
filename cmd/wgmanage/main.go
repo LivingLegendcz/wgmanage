@@ -128,6 +128,9 @@ func revokePeerTokens(d *deps, peerID string) {
 	}
 }
 
+// cgnat is the shared address space (RFC 6598), used e.g. by Tailscale.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
 // adminListenerPublic reports whether the admin listener address is a
 // wildcard or a public address, i.e. not limited to the VPN or the host.
 func adminListenerPublic(addr string) bool {
@@ -140,10 +143,12 @@ func adminListenerPublic(addr string) bool {
 	}
 	a, err := netip.ParseAddr(host)
 	if err != nil {
-		return false // a host name: cannot tell
+		// A host name may resolve to a public address: warn unless it is
+		// the loopback name.
+		return host != "localhost"
 	}
 	a = a.Unmap()
-	return a.IsUnspecified() || !(a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast())
+	return a.IsUnspecified() || !(a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || cgnat.Contains(a))
 }
 
 // warnStartup logs configuration that works but is probably not intended.
@@ -273,6 +278,11 @@ func serveCmd() *cobra.Command {
 			proxies, err := api.ParseTrustedProxies(cfg.Server.TrustedProxies)
 			if err != nil {
 				return err
+			}
+			for _, p := range proxies {
+				if api.BroadProxy(p) {
+					slog.Warn("server.trusted_proxies contains a broad or public range — every address in it can set the client IP (rate limits, admin allowlist, fail2ban); list only your reverse proxies", "proxy", p.String())
+				}
 			}
 			srv := api.NewServer(api.Options{
 				Peers: d.peers, Secrets: d.secrets, Tokens: d.tokens, Mgr: d.mgr, Recon: d.recon,

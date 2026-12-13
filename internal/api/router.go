@@ -98,16 +98,53 @@ func (s *Server) mountClaim(r chi.Router) {
 		return s.audited(auditSpec{action: action, actor: actorClaim})
 	}
 	// The per-client limits run first, so requests that they reject do not
-	// use up the shared budget and one client cannot block every claim link:
-	// 20/min per IPv4 address or IPv6 /64, and 60/min per IPv6 /48, so that
-	// a holder of a larger IPv6 range cannot use its many /64s to exhaust
-	// the global limit.
-	r.With(RateLimit(20), PrefixRateLimit(60, 48), GlobalRateLimit(600)).Route("/claim", func(r chi.Router) {
-		r.Get("/{token}", th.ClaimPage)
-		r.With(claimAudit("claim.server_keys")).Post("/{token}", th.ClaimConfirm)
-		r.With(claimAudit("claim.download")).Get("/{token}/download", th.ClaimDownload)
-		r.With(claimAudit("claim.client_keys")).Post("/{token}/pubkey", ch.ClaimPublicKey)
+	// use up the shared budget: 60/min per IPv6 /48 (IPv4: per address),
+	// then 20/min per IPv4 address or IPv6 /64. The coarser limit runs first
+	// so that the finer table only grows for requests within it.
+	//
+	// The shared budget then applies only to requests whose token is not
+	// claimable (unknown, used or expired): a flood of made-up links from
+	// many addresses can exhaust it, but a user with a real link still gets
+	// in, limited per token instead (claimGate).
+	gate := s.claimGate()
+	r.With(PrefixRateLimit(60, 48), RateLimit(20)).Route("/claim", func(r chi.Router) {
+		r.With(gate).Get("/{token}", th.ClaimPage)
+		r.With(gate, claimAudit("claim.server_keys")).Post("/{token}", th.ClaimConfirm)
+		r.With(gate, claimAudit("claim.download")).Get("/{token}/download", th.ClaimDownload)
+		r.With(gate, claimAudit("claim.client_keys")).Post("/{token}/pubkey", ch.ClaimPublicKey)
 	})
+}
+
+// Limits of claimGate: requests per minute for one claimable token, and for
+// all requests with an unknown, used or expired token together.
+const (
+	claimPerTokenMin     = 30
+	claimFailedGlobalMin = 600
+)
+
+// claimGate splits the claim requests by their token: a claimable one is
+// limited per token, everything else shares one global budget. A made-up
+// token never reaches the per-token table, so that table holds at most the
+// tokens that were issued.
+func (s *Server) claimGate() func(http.Handler) http.Handler {
+	perToken := newSlidingWindow(claimPerTokenMin, time.Minute)
+	failed := newSlidingWindow(claimFailedGlobalMin, time.Minute)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tok := chi.URLParam(r, "token")
+			var ok bool
+			if s.o.Tokens != nil && s.o.Tokens.Pending(tok) {
+				ok = perToken.allow(tok, time.Now())
+			} else {
+				ok = failed.allow("*", time.Now())
+			}
+			if !ok {
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func (s *Server) tokensHandler() *TokensHandler {

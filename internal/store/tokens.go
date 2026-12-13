@@ -23,6 +23,14 @@ type TokensFile struct {
 type TokenStore struct {
 	mu   sync.Mutex
 	path string
+
+	// pending caches the hashes of claimable tokens for Pending, rebuilt
+	// when tokens.yaml changes (modification time or size).
+	pendingMu   sync.Mutex
+	pendingMod  time.Time
+	pendingSize int64
+	pendingOK   bool
+	pending     map[string]time.Time // hash → expiry
 }
 
 func NewTokenStore(dataDir string) *TokenStore {
@@ -223,6 +231,43 @@ func (s *TokenStore) Get(tok string) (model.Token, bool, error) {
 		}
 	}
 	return model.Token{}, false, nil
+}
+
+// Pending reports whether tok is a stored, unused and unexpired token. It
+// answers from an in-memory index of token hashes that is rebuilt only when
+// tokens.yaml changes, so it is cheap enough to run before rate limits that
+// protect the file. It is a hint for rate limiting only: the claim handlers
+// still check the token in full.
+func (s *TokenStore) Pending(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	h := token.Hash(tok)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	fi, err := os.Stat(s.path)
+	switch {
+	case os.IsNotExist(err):
+		s.pending, s.pendingOK = nil, false
+		return false
+	case err != nil:
+		return false
+	}
+	if !s.pendingOK || !fi.ModTime().Equal(s.pendingMod) || fi.Size() != s.pendingSize {
+		tf, err := s.load()
+		if err != nil {
+			return false
+		}
+		m := make(map[string]time.Time, len(tf.Tokens))
+		for _, t := range tf.Tokens {
+			if t.Hash != "" && !t.Used {
+				m[t.Hash] = t.ExpiresAt
+			}
+		}
+		s.pending, s.pendingMod, s.pendingSize, s.pendingOK = m, fi.ModTime(), fi.Size(), true
+	}
+	exp, ok := s.pending[h]
+	return ok && time.Now().Before(exp)
 }
 
 // Revoke invalidates a token identified by its ID.

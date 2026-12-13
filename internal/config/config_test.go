@@ -30,19 +30,20 @@ func TestLoadMissingFileIsError(t *testing.T) {
 
 func TestLoadRequiresSecrets(t *testing.T) {
 	cases := map[string]string{
-		"empty api_key":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"\"\n",
-		"short api_key":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"short\"\n",
-		"empty master_secret":  "[server]\nmaster_secret = \"\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
-		"short master_secret":  "[server]\nmaster_secret = \"x\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
-		"bad token ttl":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\ndefault_token_ttl = \"-5h\"\n",
-		"bad monitor interval": "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nmonitor_interval = \"often\"\n",
-		"bad nat iface":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nnat_interface = \"eth0; rm -rf /\"\n",
-		"placeholder api_key":  "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + strings.Repeat("a", 40) + "\"\n",
-		"spaces master_secret": "[server]\nmaster_secret = \"" + strings.Repeat(" ", 40) + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
-		"bad idle days":        "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_days = -1\n",
-		"bad idle action":      "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_action = \"delete\"\n",
-		"bad trusted proxy":    "[server]\nmaster_secret = \"" + goodSecret + "\"\ntrusted_proxies = [\"proxy.local\"]\n[auth]\napi_key = \"" + goodKey + "\"\n",
-		"bad threema key":      "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[threema]\nprivate_key = \"xyz\"\n",
+		"empty api_key":         "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"\"\n",
+		"short api_key":         "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"short\"\n",
+		"empty master_secret":   "[server]\nmaster_secret = \"\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
+		"short master_secret":   "[server]\nmaster_secret = \"x\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
+		"bad token ttl":         "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\ndefault_token_ttl = \"-5h\"\n",
+		"bad monitor interval":  "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nmonitor_interval = \"often\"\n",
+		"bad nat iface":         "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nnat_interface = \"eth0; rm -rf /\"\n",
+		"placeholder api_key":   "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + strings.Repeat("a", 40) + "\"\n",
+		"spaces master_secret":  "[server]\nmaster_secret = \"" + strings.Repeat(" ", 40) + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
+		"bad idle days":         "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_days = -1\n",
+		"bad idle action":       "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[wireguard]\nidle_action = \"delete\"\n",
+		"bad trusted proxy":     "[server]\nmaster_secret = \"" + goodSecret + "\"\ntrusted_proxies = [\"proxy.local\"]\n[auth]\napi_key = \"" + goodKey + "\"\n",
+		"insecure public claim": "[server]\nmaster_secret = \"" + goodSecret + "\"\ninsecure_http = true\nlisten_public = \":8080\"\n[auth]\napi_key = \"" + goodKey + "\"\n",
+		"bad threema key":       "[server]\nmaster_secret = \"" + goodSecret + "\"\n[auth]\napi_key = \"" + goodKey + "\"\n[threema]\nprivate_key = \"xyz\"\n",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

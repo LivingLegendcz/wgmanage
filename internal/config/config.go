@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"strings"
@@ -186,6 +187,9 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf(`wireguard.idle_action must be "mark" or "disable", got %q`, c.WG.IdleAction)
 	}
+	if c.Server.InsecureHTTP && c.Server.Domain == "" && c.Server.ListenPublic != "" && !loopbackAddr(c.Server.ListenPublic) {
+		return fmt.Errorf("server.insecure_http cannot be combined with a public listen_public: claim links would send private keys unencrypted over the internet")
+	}
 	for _, v := range c.Server.TrustedProxies {
 		if _, err := netip.ParsePrefix(strings.TrimSpace(v)); err != nil {
 			if _, err := netip.ParseAddr(strings.TrimSpace(v)); err != nil {
@@ -199,6 +203,19 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// loopbackAddr reports whether a listen address is bound to loopback only.
+func loopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.IsLoopback()
 }
 
 // MinSecretDistinct is the minimum number of distinct characters in a secret:
