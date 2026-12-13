@@ -131,6 +131,16 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
 		return
 	}
+	// A key rotation must not interleave with the key change below: burning
+	// the link, storing the secret and replacing the key happen as one step
+	// (see keyChangeMu), and the key is only replaced if it is still the
+	// one this claim was validated against.
+	var expectedKey string
+	if p := wg.FindPeer(iface, t.PeerID); p != nil {
+		expectedKey = p.PublicKey
+	}
+	keyChangeMu.Lock()
+	defer keyChangeMu.Unlock()
 	if _, ok, err := h.tokens.Claim(tok); err != nil || !ok {
 		code := http.StatusGone
 		if err != nil {
@@ -147,13 +157,13 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
 		return
 	}
-	before, after, err := h.peers.ReplacePeerKey(iface.Name, t.PeerID, pub, model.KeyOriginClient)
+	before, after, err := h.peers.ReplacePeerKey(iface.Name, t.PeerID, expectedKey, pub, model.KeyOriginClient)
 	if err != nil {
 		if oldSecErr == nil {
 			_ = h.secrets.Set(t.PeerID, oldSecret)
 		}
 		code := http.StatusInternalServerError
-		if errors.Is(err, store.ErrDuplicatePublicKey) {
+		if errors.Is(err, store.ErrDuplicatePublicKey) || errors.Is(err, store.ErrPeerKeyChanged) {
 			code = http.StatusConflict
 		}
 		slog.Error("claim pubkey: update peer", "peer", t.PeerID, "err", err)
@@ -176,7 +186,7 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 			slog.Warn("claim pubkey: sync server conf", "iface", iface.Name, "err", err)
 		}
 	}
-	if after.Active(time.Now()) {
+	if after.Active(time.Now()) && (h.recon == nil || h.recon.IsManaged(iface.Name, pub)) {
 		if err := h.mgr.AddPeer(iface.Name, wg.PeerConfig{PublicKey: pub, PresharedKey: psk, AllowedIP: after.AllowedIPs}); err != nil {
 			slog.Warn("claim pubkey: add to kernel (will sync on reconcile)", "peer", t.PeerID, "err", err)
 		}

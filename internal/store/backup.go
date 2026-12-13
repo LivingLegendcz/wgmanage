@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/LivingLegendcz/wgmanage/internal/safefile"
 )
 
 // BackupFiles are the files included in a backup. tokens.yaml is deliberately
@@ -24,8 +26,14 @@ func WriteBackup(w io.Writer, dataDir string) (err error) {
 			err = fmt.Errorf("finalize zip: %w", cerr)
 		}
 	}()
-	for _, name := range BackupFiles {
-		data, rerr := os.ReadFile(filepath.Join(dataDir, name))
+	names := append([]string(nil), BackupFiles...)
+	// Rotated audit logs (audit.jsonl.1 is the newest), so that the whole
+	// chain can be verified from the backup.
+	for i := 1; i <= 9; i++ {
+		names = append(names, fmt.Sprintf("audit.jsonl.%d", i))
+	}
+	for _, name := range names {
+		data, rerr := readDataFile(filepath.Join(dataDir, name))
 		if errors.Is(rerr, os.ErrNotExist) {
 			continue
 		}
@@ -56,4 +64,17 @@ func WriteBackupFile(path, dataDir string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// readDataFile reads a file of the service-owned data directory. The backup
+// runs as root, so it never follows a symlink (the service could point one
+// at a file only root may read) and never blocks on a FIFO: only a regular
+// file with a single link is read.
+func readDataFile(path string) ([]byte, error) {
+	f, err := safefile.OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }

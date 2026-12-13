@@ -42,7 +42,9 @@ i přidání peera s vlastním klíčem ho odmítnou (`409`) a peer s takovým k
 jako konflikt. Klíče ručních peerů si wgmanage pamatuje v `<data_dir>/wg0.foreign`, takže je zná i po restartu, když
 rozhraní neběží. Pokud rozhraní od startu služby neběželo a ruční peery ještě nikdy neviděla, klíč dodaný klientem
 odmítne (`503`, claim odkaz zůstane platný), dokud rozhraní nenaběhne. Chceš-li ručního peera převést pod wgmanage,
-odeber ho z `wg0.conf` a z kernelu, nebo použij `wgmanage import`.
+odeber ho z `wg0.conf` a z kernelu, nebo použij `wgmanage import`. Po upgradu ze starší verze (před ochranou ručních
+peerů) porovnej `<data_dir>/wg0.managed` s `[Peer]` sekcemi `wg0.conf`: klíč ručního peera, který tam starší verze
+zapsala, odeber z `wg0.managed`.
 
 ```
 ┌──────────────────────────────────────────────────┐
@@ -257,7 +259,8 @@ wgmanage tls fingerprint                              # otisk self-signed certif
 
 # Audit log
 wgmanage audit tail [-n 50] [--json]                # poslední změny (kdo, odkud, co)
-wgmanage audit verify [--file zaloha/audit.jsonl]   # ověří neporušenost hash řetězce
+wgmanage audit verify [--file zaloha/audit.jsonl]   # ověří neporušenost hash řetězce (i odrotované soubory)
+wgmanage audit verify --expect-seq N --expect-hash H # navíc ověří, že log nebyl useknut (seq a hash z journalu)
 
 # Záloha a klíče
 wgmanage backup --out backup-$(date +%Y%m%d).zip
@@ -383,7 +386,9 @@ peery nezačnou být nečinné hned. Dokud je interface dole, monitor nikoho jak
 
 ### Audit log
 
-Každá změna přes API, CLI i claim odkaz (vytvoření, úprava, zapnutí/vypnutí, smazání, rotace klíčů, export konfigurace, odeslání, vytvoření/revokace odkazu, záloha, neúspěšné přihlášení) se zapíše do `data_dir/audit.jsonl`: kdo (`api-key`, `cli:<uživatel>`, `claim-link`), odkud (IP, request ID), co a s jakým výsledkem. Do logu se nikdy nedostanou klíče, tokeny ani konfigurace. Každý záznam obsahuje HMAC‑SHA256 (klíč odvozený z `master_secret`) navázaný na předchozí záznam, takže změna, smazání nebo přeházení záznamů se pozná (`wgmanage audit verify`, záložka v UI). Záznamy jdou zároveň do journald (`journalctl -u wgmanage | grep audit`).
+Každá změna přes API, CLI i claim odkaz (vytvoření, úprava, zapnutí/vypnutí, smazání, rotace klíčů, export konfigurace, odeslání, vytvoření/revokace odkazu, záloha, neúspěšné přihlášení) se zapíše do `data_dir/audit.jsonl`: kdo (`api-key`, `cli:<uživatel>`, `claim-link`), odkud (IP, request ID), co a s jakým výsledkem. Do logu se nikdy nedostanou klíče, tokeny ani konfigurace. Každý záznam obsahuje HMAC‑SHA256 (klíč odvozený z `master_secret`) navázaný na předchozí záznam, takže změna, smazání nebo přeházení záznamů se pozná (`wgmanage audit verify`, záložka v UI). Záznamy jdou zároveň do journald (`journalctl -u wgmanage | grep audit`), včetně `seq` a `hash`.
+
+Log se rotuje podle velikosti: při 8 MiB se `audit.jsonl` přesune na `audit.jsonl.1` (starší na `.2` … `.4`, nejstarší se smaže), takže nikdy nezabere víc než asi 40 MiB. Řetězec pokračuje přes soubory a `audit verify` je ověří všechny. Smazání posledních záznamů řetězec neporuší. Odhalí ho porovnání s journalem, který leží mimo datový adresář: vezmi `seq` a `hash` posledního záznamu z `journalctl -u wgmanage -g '^audit' -o cat | tail -n 1` a spusť `wgmanage audit verify --expect-seq <seq> --expect-hash <hash>`.
 
 | Vrstva | Mechanismus |
 |---|---|
@@ -403,7 +408,7 @@ Každá změna přes API, CLI i claim odkaz (vytvoření, úprava, zapnutí/vypn
 | systemd | `CAP_NET_ADMIN` (ne root), `ProtectSystem=strict`, `NoNewPrivileges=true`, seccomp `SystemCallFilter=@system-service`, `RestrictAddressFamilies`, `MemoryDenyWriteExecute`, `Protect*` (ověř `systemd-analyze security wgmanage`) |
 | Web UI / claim | CSP bez `unsafe-inline` (`script-src 'self'; style-src 'self'`), žádné inline skripty, styly ani `onclick` |
 | CI | GitHub Actions: build, `go vet`, testy s `-race`, gofmt, staticcheck, govulncheck (i týdně), kontrola systemd unitu; Dependabot |
-| Rate limiting | Klouzavé okno; 200 req/min (admin), 20 req/min (/claim) na IPv4 adresu nebo IPv6 /64, globálně 600 req/min na /claim |
+| Rate limiting | Klouzavé okno; 200 req/min (admin), 20 req/min (/claim) na IPv4 adresu nebo IPv6 /64, 60 req/min (/claim) na IPv6 /48, globálně 600 req/min na /claim |
 | Audit přihlášení | Neúspěšná autentizace a odmítnutí allowlistem se logují s IP (pro fail2ban) |
 | Validace vstupu | Název: max 64 znaků; subnet: CIDR max /16, bez překryvu s jiným interfacem; port: unikátní; endpoint: hostname/IP + port; DNS: IP + search domény |
 | Konfigurace | `api_key` a `master_secret` povinné (min. 32 znaků, aspoň 10 různých znaků, bez mezer), chybějící soubor = chyba |

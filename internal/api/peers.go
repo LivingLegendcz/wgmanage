@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -83,6 +84,12 @@ func (h *PeersHandler) reconcile(op string) {
 func (h *PeersHandler) managed(ifaceName, pub string) bool {
 	return h.recon == nil || h.recon.IsManaged(ifaceName, pub)
 }
+
+// keyChangeMu serializes the two operations that replace a peer's key from
+// different sides: the admin's key rotation and a claim with the client's
+// own key. Without it a claim that burned its link just before the rotation
+// revoked the links would overwrite the rotated key afterwards.
+var keyChangeMu sync.Mutex
 
 func (h *PeersHandler) syncConf(ifaceName, op string) {
 	if err := h.recon.SyncConf(ifaceName); err != nil {
@@ -287,9 +294,13 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 
 	// Record the key as managed (SyncConf) before it reaches the kernel: a
 	// key found in the kernel that is not managed is a hand-configured peer.
+	// Only a managed key goes to the kernel directly: when SyncConf could not
+	// read the kernel, the reconcile that reads it adds the peer.
 	h.syncConf(ifaceName, "add")
-	if err := h.mgr.AddPeer(ifaceName, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
-		slog.Warn("wgctrl add peer (will sync on reconcile)", "peer", peer.Name, "err", err)
+	if h.managed(ifaceName, peer.PublicKey) {
+		if err := h.mgr.AddPeer(ifaceName, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
+			slog.Warn("wgctrl add peer (will sync on reconcile)", "peer", peer.Name, "err", err)
+		}
 	}
 
 	jsonOK(w, peer)
@@ -516,6 +527,10 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, fmt.Errorf("read current keys: %w", oldErr), http.StatusInternalServerError)
 		return
 	}
+	// A claim with the client's own key must not interleave with the
+	// rotation (it would overwrite the rotated key): see keyChangeMu.
+	keyChangeMu.Lock()
+	defer keyChangeMu.Unlock()
 	// Old links would hand out the NEW private key — revoke them first.
 	h.revokeTokens(peerID, "rotate-keys")
 
@@ -552,8 +567,9 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	// Record the new key as managed before it reaches the kernel.
 	h.syncConf(ifaceName, "rotate-keys")
-	// A disabled or expired peer must stay out of the kernel.
-	if old.Active(time.Now()) {
+	// A disabled or expired peer must stay out of the kernel, and only a
+	// managed key goes there directly (see Add).
+	if old.Active(time.Now()) && h.managed(ifaceName, kp.PublicKey) {
 		rotated := old
 		rotated.PublicKey = kp.PublicKey
 		if err := h.mgr.AddPeer(ifaceName, wg.PeerConfigFor(&rotated, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {

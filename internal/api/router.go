@@ -90,9 +90,12 @@ func (s *Server) mountClaim(r chi.Router) {
 	claimAudit := func(action string) func(http.Handler) http.Handler {
 		return s.audited(auditSpec{action: action, actor: actorClaim})
 	}
-	// The per-client limit runs first, so requests that it rejects do not
-	// use up the shared budget and one client cannot block every claim link.
-	r.With(RateLimit(20), GlobalRateLimit(600)).Route("/claim", func(r chi.Router) {
+	// The per-client limits run first, so requests that they reject do not
+	// use up the shared budget and one client cannot block every claim link:
+	// 20/min per IPv4 address or IPv6 /64, and 60/min per IPv6 /48, so that
+	// a holder of a larger IPv6 range cannot use its many /64s to exhaust
+	// the global limit.
+	r.With(RateLimit(20), PrefixRateLimit(60, 48), GlobalRateLimit(600)).Route("/claim", func(r chi.Router) {
 		r.Get("/{token}", th.ClaimPage)
 		r.With(claimAudit("claim.server_keys")).Post("/{token}", th.ClaimConfirm)
 		r.With(claimAudit("claim.download")).Get("/{token}/download", th.ClaimDownload)

@@ -438,7 +438,11 @@ func peerCmd() *cobra.Command {
 			if err := d.recon.SyncConf(iface); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ Zápis %s selhal: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
-			if err := d.mgr.AddPeer(iface, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
+			// Only a managed key goes to the kernel directly: when SyncConf
+			// could not read the kernel, the reconcile that reads it adds the peer.
+			if !d.recon.IsManaged(iface, peer.PublicKey) {
+				fmt.Fprintf(os.Stderr, "⚠ Peer uložen, ale rozhraní neběží. Do kernelu se přidá při příštím reconcile.\n")
+			} else if err := d.mgr.AddPeer(iface, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ Peer uložen, ale do kernelu se nepřidal (je wg-quick spuštěn?): %v\n  Projeví se při příštím reconcile.\n", err)
 			}
 			d.audit("peer.create", iface, peer.ID, peer.Name, map[string]any{"allowed_ips": peer.AllowedIPs, "public_key": peer.PublicKey})
