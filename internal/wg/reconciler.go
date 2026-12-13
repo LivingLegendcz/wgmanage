@@ -313,6 +313,19 @@ func (r *Reconciler) rememberManaged(ifaceName string, iface *model.Interface, u
 // forgotten across a restart. Errors are logged: the in-memory set still
 // works until the next restart.
 func (r *Reconciler) saveManaged(ifaceName string, m map[string]bool) {
+	lock, err := lockManagedKeys(r.dataDir, ifaceName)
+	if err != nil {
+		slog.Error("save managed keys", "iface", ifaceName, "err", err)
+		return
+	}
+	defer lock.Unlock()
+	// Keep keys another process (wgmanage import) added since the last write.
+	written := parseKeys([]byte(r.savedManaged[ifaceName]))
+	for k := range ReadPeersFileKeys(ManagedKeysPath(r.dataDir, ifaceName)) {
+		if !written[k] {
+			m[k] = true
+		}
+	}
 	data := keysContent(managedKeysHeader, m)
 	if r.savedManaged[ifaceName] == data {
 		return

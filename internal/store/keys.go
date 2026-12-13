@@ -11,6 +11,10 @@ import (
 // another peer (WireGuard identifies peers by public key).
 var ErrDuplicatePublicKey = errors.New("public key is already used by another peer")
 
+// ErrPeerKeyChanged is returned by ReplacePeerKey when the peer's key is no
+// longer the one the caller expected.
+var ErrPeerKeyChanged = errors.New("the peer's key was changed in the meantime")
+
 // PublicKeyInUse reports whether pub belongs to any peer other than exceptID.
 func (pf *PeersFile) PublicKeyInUse(pub, exceptID string) bool {
 	for _, iface := range pf.Interfaces {
@@ -29,7 +33,11 @@ func (pf *PeersFile) PublicKeyInUse(pub, exceptID string) bool {
 // ReplacePeerKey atomically sets a new public key (and key origin) for a
 // peer, refusing keys already used elsewhere. It returns the peer as it was
 // before and after the change.
-func (s *PeerStore) ReplacePeerKey(ifaceName, peerID, pub, origin string) (before, after model.Peer, err error) {
+//
+// expected is the key the caller saw when it decided to replace it: if the
+// peer's key changed since (e.g. an admin rotated it), nothing is changed and
+// ErrPeerKeyChanged is returned. An empty expected skips the check.
+func (s *PeerStore) ReplacePeerKey(ifaceName, peerID, expected, pub, origin string) (before, after model.Peer, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -54,6 +62,9 @@ func (s *PeerStore) ReplacePeerKey(ifaceName, peerID, pub, origin string) (befor
 		p := &iface.Peers[i]
 		if p.ID != peerID {
 			continue
+		}
+		if expected != "" && p.PublicKey != expected {
+			return before, after, ErrPeerKeyChanged
 		}
 		before = *p
 		p.PublicKey = pub

@@ -52,6 +52,21 @@ func Open(path string, flag int, perm os.FileMode) (f *os.File, created bool, er
 
 // checkRegular verifies, on the open descriptor, that f is a regular file
 // with a single link.
+// OpenRead opens an existing file for reading without following a symlink
+// and without blocking on a FIFO; it must be a regular file with one link.
+// A missing file returns an error that matches fs.ErrNotExist.
+func OpenRead(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRegular(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 func checkRegular(f *os.File) error {
 	fi, err := f.Stat()
 	if err != nil {

@@ -190,3 +190,38 @@ func TestPeerAddedWhileUnknownIsConfiguredWhenUp(t *testing.T) {
 		t.Fatal("peer missing from the peers file once the interface is up")
 	}
 }
+
+// The interface comes up between SyncConf (kernel unreadable, key not taken
+// over) and the handler's direct kernel add. The handler adds only managed
+// keys, so the reconcile takes the peer over, and disabling it removes it.
+func TestUpBetweenSyncAndAddKeepsPeerManaged(t *testing.T) {
+	dir := t.TempDir()
+	secrets, _ := store.NewSecretStore(dir, testMaster)
+	peers := store.NewPeerStore(dir)
+	peers.AddInterface("wg0", model.Interface{Name: "wg0", Subnet: "10.10.0.0/24"})
+	k := &switchKernel{fakeKernel: fakeKernel{peers: map[string]PeerStats{}}}
+	r := NewReconciler(k, peers, secrets, dir)
+	r.Reconcile()
+	k.down = true
+	kp := mustKP(t)
+	secrets.Set("n", &model.Secret{PresharedKey: kp.PresharedKey})
+	p := model.Peer{ID: "n", Name: "new", PublicKey: kp.PublicKey, Enabled: true}
+	ip, _ := peers.AddPeerAutoIP("wg0", p)
+	p.AllowedIPs = ip
+	r.SyncConf("wg0")
+	k.down = false                        // wg-quick up finishes here
+	if r.IsManaged("wg0", kp.PublicKey) { // what the handlers check before AddPeer
+		t.Fatal("key managed although the kernel could not be read")
+	}
+	if err := r.Reconcile(); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if _, ok := k.peers[kp.PublicKey]; !ok || !r.IsManaged("wg0", kp.PublicKey) {
+		t.Fatal("peer not taken over by the reconcile")
+	}
+	peers.UpdatePeer("wg0", "n", func(p *model.Peer) error { p.Enabled = false; return nil })
+	r.Reconcile()
+	if _, ok := k.peers[kp.PublicKey]; ok {
+		t.Fatal("disabled peer stayed in the kernel")
+	}
+}

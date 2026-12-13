@@ -1,9 +1,11 @@
 package store_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 )
 
@@ -23,5 +25,25 @@ func TestClaimRevokesSiblingTokens(t *testing.T) {
 	}
 	if _, ok, _ := ts.Claim(b1); !ok {
 		t.Fatal("link of another peer was revoked")
+	}
+}
+
+// ReplacePeerKey changes nothing when the peer's key is no longer the one the
+// caller validated against (e.g. an admin rotated it meanwhile).
+func TestReplacePeerKeyChecksExpectedKey(t *testing.T) {
+	dir := t.TempDir()
+	ps := store.NewPeerStore(dir)
+	if err := ps.AddInterface("wg0", model.Interface{Name: "wg0", Subnet: "10.10.0.0/24", Peers: []model.Peer{
+		{ID: "a", Name: "a", PublicKey: "rotatedKeyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", AllowedIPs: "10.10.0.2/32", Enabled: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := ps.ReplacePeerKey("wg0", "a", "oldKeyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=", "claimKeyCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=", model.KeyOriginClient)
+	if !errors.Is(err, store.ErrPeerKeyChanged) {
+		t.Fatalf("want ErrPeerKeyChanged, got %v", err)
+	}
+	pf, _ := ps.Load()
+	if k := pf.Interfaces["wg0"].Peers[0].PublicKey; k != "rotatedKeyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" {
+		t.Fatalf("key changed to %s", k)
 	}
 }

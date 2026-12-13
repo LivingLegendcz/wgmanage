@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/LivingLegendcz/wgmanage/internal/model"
+	"github.com/LivingLegendcz/wgmanage/internal/safefile"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/validate"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -273,11 +274,30 @@ func AddManagedKeys(dataDir, ifaceName string, keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
+	lock, err := lockManagedKeys(dataDir, ifaceName)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
 	m := ReadPeersFileKeys(ManagedKeysPath(dataDir, ifaceName))
 	for _, k := range keys {
 		m[k] = true
 	}
 	return WriteManagedKeys(dataDir, ifaceName, []byte(keysContent(managedKeysHeader, m)))
+}
+
+// lockManagedKeys takes the lock that every writer of the managed-keys file
+// holds: the service (reconcile) and `wgmanage import` (root) may write it at
+// the same time.
+func lockManagedKeys(dataDir, ifaceName string) (*safefile.Lock, error) {
+	if err := validate.InterfaceName(ifaceName); err != nil {
+		return nil, err
+	}
+	lock := safefile.NewLock(ManagedKeysPath(dataDir, ifaceName)+".lock", dataDir)
+	if err := lock.Lock(); err != nil {
+		return nil, err
+	}
+	return lock, nil
 }
 
 var safePathRe = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
@@ -331,7 +351,11 @@ func RenderPeersFile(iface *model.Interface, secrets *store.SecretStore, now tim
 		if c, ok := conflicts[p.ID]; ok {
 			// Only parsed prefixes go into the comment: names and IDs come
 			// from a hand-editable file.
-			fmt.Fprintf(&buf, "\n# a peer was left out: AllowedIPs %s overlaps %s of another peer\n", c.Prefix, c.OtherPrefix)
+			if c.SameKey {
+				buf.WriteString("\n# a peer was left out: its public key belongs to a hand-configured peer\n")
+			} else {
+				fmt.Fprintf(&buf, "\n# a peer was left out: AllowedIPs %s overlaps %s of another peer\n", c.Prefix, c.OtherPrefix)
+			}
 			continue
 		}
 		sec, err := peerSecret(secrets, p.ID)
@@ -389,11 +413,16 @@ func SyncPeersFile(dataDir, ifaceName string, iface *model.Interface, secrets *s
 // ReadPeersFileKeys returns the public keys listed in a peers file (used to
 // know which kernel peers wgmanage manages).
 func ReadPeersFileKeys(path string) map[string]bool {
-	out := map[string]bool{}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return out
+		return map[string]bool{}
 	}
+	return parseKeys(data)
+}
+
+// parseKeys returns the PublicKey values of a peers or keys file.
+func parseKeys(data []byte) map[string]bool {
+	out := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
 		k, v, ok := strings.Cut(sc.Text(), "=")

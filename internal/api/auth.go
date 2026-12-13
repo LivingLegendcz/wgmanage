@@ -81,14 +81,18 @@ func IPAllowlist(cidrs []string) func(http.Handler) http.Handler {
 
 // rateKey groups clients for rate limiting: the full IPv4 address, but the
 // /64 prefix for IPv6 (a single host usually controls a whole /64).
-func rateKey(ip string) string {
+func rateKey(ip string) string { return rateKeyBits(ip, 64) }
+
+// rateKeyBits is rateKey with the IPv6 prefix length bits (IPv4 addresses
+// are always used whole).
+func rateKeyBits(ip string, bits int) string {
 	a, err := netip.ParseAddr(ip)
 	if err != nil {
 		return ip
 	}
 	a = a.Unmap()
 	if a.Is6() {
-		p, _ := a.Prefix(64)
+		p, _ := a.Prefix(bits)
 		return p.String()
 	}
 	return a.String()
@@ -152,6 +156,22 @@ func RateLimit(maxPerMin int) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !l.allow(rateKey(clientIP(r)), time.Now()) {
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// PrefixRateLimit limits requests per minute per IPv6 prefix of the given
+// length, e.g. /48: one holder of a larger IPv6 range cannot use many /64s
+// to get around RateLimit. IPv4 clients are limited per address.
+func PrefixRateLimit(maxPerMin, bits int) func(http.Handler) http.Handler {
+	l := newSlidingWindow(maxPerMin, time.Minute)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !l.allow(rateKeyBits(clientIP(r), bits), time.Now()) {
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return
 			}

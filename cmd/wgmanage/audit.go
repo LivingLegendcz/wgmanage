@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/user"
-	"path/filepath"
 
 	"github.com/LivingLegendcz/wgmanage/internal/audit"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
@@ -53,29 +52,64 @@ func auditCmd() *cobra.Command {
 	verify := &cobra.Command{
 		Use:   "verify",
 		Short: "Ověřit neporušenost hash řetězce",
+		Long: `Ověří hash řetězec audit logu včetně odrotovaných souborů (audit.jsonl.1 …).
+
+Odstranění posledních záznamů řetězec neporuší. Každý záznam ale jde i do
+journalu (zpráva "audit" se seq a hash), mimo datový adresář. Porovnej s ním:
+
+  journalctl -u wgmanage -g '^audit' -o cat | tail -n 1
+  wgmanage audit verify --expect-seq <seq> --expect-hash <hash>`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			file, _ := cmd.Flags().GetString("file")
+			expSeq, _ := cmd.Flags().GetUint64("expect-seq")
+			expHash, _ := cmd.Flags().GetString("expect-hash")
+			if expHash != "" && expSeq == 0 {
+				return fmt.Errorf("--expect-hash potřebuje --expect-seq")
+			}
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
 				return err
 			}
-			if file == "" {
-				file = filepath.Join(cfg.Server.DataDir, audit.FileName)
+			opts := audit.VerifyOptions{ExpectSeq: expSeq, ExpectHash: expHash}
+			var res audit.VerifyResult
+			if file != "" {
+				// A single file, e.g. from a backup: older entries may have
+				// been rotated into other files.
+				opts.AllowAnchor = true
+				res = audit.VerifyFiles([]string{file}, audit.DeriveKey(cfg.Server.MasterSecret), opts)
+			} else {
+				l, err := audit.New(cfg.Server.DataDir, cfg.Server.MasterSecret)
+				if err != nil {
+					return err
+				}
+				file = l.Path()
+				res = l.VerifyWith(opts)
 			}
-			f, err := os.Open(file)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			res := audit.Verify(f, audit.DeriveKey(cfg.Server.MasterSecret))
 			if !res.OK {
-				return fmt.Errorf("✗ audit log je porušen na řádku %d (záznam #%d): %s", res.BadLine, res.BadSeq, res.Error)
+				where := file
+				if res.File != "" {
+					where = res.File
+				}
+				return fmt.Errorf("✗ audit log %s je porušen na řádku %d (záznam #%d): %s", where, res.BadLine, res.BadSeq, res.Error)
 			}
-			fmt.Printf("✓ %s: %d záznamů, řetězec neporušen\n", file, res.Entries)
+			if res.Entries == 0 {
+				fmt.Printf("✓ %s: žádné záznamy\n", file)
+				return nil
+			}
+			fmt.Printf("✓ %s: %d záznamů (#%d–#%d), řetězec neporušen\n", file, res.Entries, res.FirstSeq, res.LastSeq)
+			if res.FirstSeq > 1 {
+				fmt.Printf("  Záznamy před #%d byly odrotovány.\n", res.FirstSeq)
+			}
+			fmt.Printf("  Poslední záznam: #%d hash %s\n", res.LastSeq, res.LastHash)
+			if expSeq == 0 {
+				fmt.Println("  Useknutý konec odhalí jen porovnání s journalem: --expect-seq a --expect-hash (viz --help).")
+			}
 			return nil
 		},
 	}
-	verify.Flags().String("file", "", "Soubor k ověření (výchozí: <data_dir>/audit.jsonl), např. ze zálohy")
+	verify.Flags().String("file", "", "Soubor k ověření místo <data_dir>/audit.jsonl*, např. ze zálohy")
+	verify.Flags().Uint64("expect-seq", 0, "Číslo záznamu, které log musí obsahovat (poslední seq z journalu)")
+	verify.Flags().String("expect-hash", "", "Hash záznamu --expect-seq (z journalu)")
 
 	tail := &cobra.Command{
 		Use:   "tail",
