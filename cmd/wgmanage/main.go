@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/LivingLegendcz/wgmanage/internal/api"
@@ -962,7 +963,7 @@ func apikeyCmd() *cobra.Command {
 // ── helpers ───────────────────────────────────────────────────────────────
 
 func setupLogger(cfg *config.Config) {
-	opts := &slog.HandlerOptions{Level: parseLogLevel(cfg.Log.Level)}
+	opts := &slog.HandlerOptions{Level: parseLogLevel(cfg.Log.Level), ReplaceAttr: boundLogAttr}
 	var h slog.Handler
 	if cfg.Log.Format == "json" {
 		h = slog.NewJSONHandler(os.Stdout, opts)
@@ -970,6 +971,27 @@ func setupLogger(cfg *config.Config) {
 		h = slog.NewTextHandler(os.Stdout, opts)
 	}
 	slog.SetDefault(slog.New(h))
+}
+
+// logAttrMax bounds every logged value. Values can come from clients (request
+// method, path, error texts): no log line may get near journald's LineMax
+// (48 KiB), because journald splits a longer line and the continuation would
+// start a new journal record with text the client chose.
+const logAttrMax = 1024
+
+// boundLogAttr cuts string-like attribute values to logAttrMax bytes.
+func boundLogAttr(_ []string, a slog.Attr) slog.Attr {
+	switch a.Value.Kind() {
+	case slog.KindString, slog.KindAny:
+		if s := a.Value.String(); len(s) > logAttrMax {
+			cut := logAttrMax
+			for cut > 0 && !utf8.RuneStart(s[cut]) {
+				cut--
+			}
+			return slog.String(a.Key, s[:cut]+"…")
+		}
+	}
+	return a
 }
 
 func parseLogLevel(s string) slog.Level {
