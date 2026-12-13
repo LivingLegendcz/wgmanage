@@ -100,8 +100,78 @@ func (r *Reconciler) SyncConf(ifaceName string) error {
 	if !ok {
 		return fmt.Errorf("interface %s not found", ifaceName)
 	}
-	r.rememberManaged(ifaceName, iface)
+	if stats, err := r.mgr.Stats(ifaceName); err == nil {
+		managed := r.rememberManaged(ifaceName, iface, r.unmanagedKeys(ifaceName, stats))
+		r.foreign[ifaceName] = foreignPeers(stats, managed)
+	} else {
+		r.rememberManaged(ifaceName, iface, r.foreignKeys(ifaceName))
+	}
 	return SyncPeersFile(r.dataDir, ifaceName, iface, r.secrets, r.foreign[ifaceName]...)
+}
+
+// HandConfiguredKey reports whether pub is the public key of a peer in the
+// kernel that wgmanage does not manage (a hand-configured peer, e.g. a
+// site-to-site [Peer] of the root-owned wg0.conf). Such a key must never be
+// given to a wgmanage peer: configuring it would rewrite the hand-configured
+// peer and later remove it. When the kernel cannot be read, the peers seen
+// at the last reconcile are used.
+func (r *Reconciler) HandConfiguredKey(ifaceName, pub string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if stats, err := r.mgr.Stats(ifaceName); err == nil {
+		return r.unmanagedKeys(ifaceName, stats)[pub]
+	}
+	return r.foreignKeys(ifaceName)[pub]
+}
+
+// loadManaged returns the managed keys of an interface. On first use the keys
+// from the existing peers file are loaded, and the managed-keys file is merged
+// on every call: a peer deleted from peers.yaml while the service was down, or
+// whose removal from the kernel failed before a restart, is still known as
+// managed and is removed by the next reconcile, and keys that `wgmanage
+// import` took over while the service runs are picked up.
+func (r *Reconciler) loadManaged(ifaceName string) map[string]bool {
+	m, ok := r.managed[ifaceName]
+	if !ok {
+		m = ReadPeersFileKeys(PeersFilePath(r.dataDir, ifaceName))
+		r.managed[ifaceName] = m
+	}
+	for k := range ReadPeersFileKeys(ManagedKeysPath(r.dataDir, ifaceName)) {
+		m[k] = true
+	}
+	return m
+}
+
+// unmanagedKeys returns the keys of the kernel peers that are not managed.
+func (r *Reconciler) unmanagedKeys(ifaceName string, stats []PeerStats) map[string]bool {
+	m := r.loadManaged(ifaceName)
+	out := map[string]bool{}
+	for _, s := range stats {
+		if !m[s.PublicKey] {
+			out[s.PublicKey] = true
+		}
+	}
+	return out
+}
+
+// foreignKeys returns the keys of the foreign peers seen at the last reconcile.
+func (r *Reconciler) foreignKeys(ifaceName string) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range r.foreign[ifaceName] {
+		out[p.PublicKey] = true
+	}
+	return out
+}
+
+func foreignPeers(stats []PeerStats, managed map[string]bool) []model.Peer {
+	var foreign []model.Peer
+	for _, s := range stats {
+		if !managed[s.PublicKey] {
+			foreign = append(foreign, model.Peer{Name: "unmanaged " + shortKey(s.PublicKey), PublicKey: s.PublicKey,
+				AllowedIPs: strings.Join(s.AllowedIPs, ","), Enabled: true})
+		}
+	}
+	return foreign
 }
 
 // IPConflicts returns the peers of iface that are not configured because
@@ -113,21 +183,23 @@ func (r *Reconciler) IPConflicts(ifaceName string, iface *model.Interface) map[s
 	return iface.IPConflicts(r.now(), foreign...)
 }
 
-// rememberManaged records the declared keys of iface. On first use the keys
-// from the existing peers file and from the managed-keys file are included
-// too: a peer deleted from peers.yaml while the service was down, or whose
-// removal from the kernel failed before a restart, is still known as managed
-// and is removed by the next reconcile.
-func (r *Reconciler) rememberManaged(ifaceName string, iface *model.Interface) map[string]bool {
-	m, ok := r.managed[ifaceName]
-	if !ok {
-		m = ReadPeersFileKeys(PeersFilePath(r.dataDir, ifaceName))
-		for k := range ReadPeersFileKeys(ManagedKeysPath(r.dataDir, ifaceName)) {
-			m[k] = true
-		}
-		r.managed[ifaceName] = m
-	}
+// rememberManaged records the declared keys of iface as managed, except keys
+// in unmanaged: those belong to peers in the kernel that wgmanage does not
+// manage (hand-configured peers), and declaring their key in peers.yaml must
+// not hand them over to wgmanage. Such a declared peer is reported as a
+// conflict and never configured (see model.Interface.IPConflicts). Callers
+// that add a peer to the kernel record it first (SyncConf), so a new key is
+// never in the kernel before it is managed.
+func (r *Reconciler) rememberManaged(ifaceName string, iface *model.Interface, unmanaged map[string]bool) map[string]bool {
+	m := r.loadManaged(ifaceName)
 	for _, p := range iface.Peers {
+		if m[p.PublicKey] {
+			continue
+		}
+		if unmanaged[p.PublicKey] {
+			slog.Warn("declared peer uses the key of a hand-configured peer, not managed", "peer", p.Name, "iface", ifaceName, "pubkey", shortKey(p.PublicKey))
+			continue
+		}
 		m[p.PublicKey] = true
 	}
 	r.saveManaged(ifaceName, m)
@@ -139,17 +211,7 @@ func (r *Reconciler) rememberManaged(ifaceName string, iface *model.Interface) m
 // forgotten across a restart. Errors are logged: the in-memory set still
 // works until the next restart.
 func (r *Reconciler) saveManaged(ifaceName string, m map[string]bool) {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	var b strings.Builder
-	b.WriteString("# Public keys wgmanage manages on this interface (generated, do not edit).\n")
-	for _, k := range keys {
-		b.WriteString("PublicKey = " + k + "\n")
-	}
-	data := b.String()
+	data := managedKeysContent(m)
 	if r.savedManaged[ifaceName] == data {
 		return
 	}
@@ -190,21 +252,18 @@ func drift(k PeerStats, pc PeerConfig) string {
 }
 
 func (r *Reconciler) reconcileInterface(ifaceName string, iface *model.Interface) error {
-	managed := r.rememberManaged(ifaceName, iface)
 	stats, err := r.mgr.Stats(ifaceName)
 	if err != nil {
+		r.rememberManaged(ifaceName, iface, r.foreignKeys(ifaceName))
 		return fmt.Errorf("get kernel state: %w", err)
 	}
+	managed := r.rememberManaged(ifaceName, iface, r.unmanagedKeys(ifaceName, stats))
 
 	kernel := make(map[string]PeerStats, len(stats))
-	var foreign []model.Peer
 	for _, s := range stats {
 		kernel[s.PublicKey] = s
-		if !managed[s.PublicKey] {
-			foreign = append(foreign, model.Peer{Name: "unmanaged " + shortKey(s.PublicKey), PublicKey: s.PublicKey,
-				AllowedIPs: strings.Join(s.AllowedIPs, ","), Enabled: true})
-		}
 	}
+	foreign := foreignPeers(stats, managed)
 	r.foreign[ifaceName] = foreign
 
 	now := r.now()

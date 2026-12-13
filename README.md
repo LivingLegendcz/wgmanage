@@ -37,7 +37,9 @@ WireGuard management tool — single binary, no database, no Docker. Runs as a s
 **Hranice oprávnění:** `wg0.conf`, který `wg-quick` spouští jako root (včetně `PostUp`), vlastní jen root a vytváří ho
 `sudo wgmanage interface setup`. Služba (uživatel `wgmanage`) zapisuje jen `wg0.peers`, jehož formát žádné příkazy
 nezná — kompromitovaná služba tak nezíská root. Ručně přidané `[Peer]` sekce ve `wg0.conf` (např. site-to-site)
-wgmanage nechává být a reconciler je z kernelu neodebírá.
+wgmanage nechává být a reconciler je z kernelu neodebírá. Jejich veřejný klíč wgmanage nikdy nepřevezme: claim odkaz
+i přidání peera s vlastním klíčem ho odmítnou (`409`) a peer s takovým klíčem v `peers.yaml` se nenastaví a hlásí se
+jako konflikt. Chceš-li ručního peera převést pod wgmanage, odeber ho z `wg0.conf` a z kernelu, nebo použij `wgmanage import`.
 
 ```
 ┌──────────────────────────────────────────────────┐

@@ -102,7 +102,7 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 		claimJSONError(w, claimStatusMessage(404), http.StatusNotFound)
 		return
 	}
-	if pf.PublicKeyInUse(pub, t.PeerID) {
+	if pf.PublicKeyInUse(pub, t.PeerID) || (h.recon != nil && h.recon.HandConfiguredKey(iface.Name, pub)) {
 		claimJSONError(w, "Tento klíč už je použit, obnovte stránku a zkuste to znovu.", http.StatusConflict)
 		return
 	}
@@ -157,14 +157,16 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 			slog.Warn("claim pubkey: remove old key from kernel", "peer", t.PeerID, "err", err)
 		}
 	}
-	if after.Active(time.Now()) {
-		if err := h.mgr.AddPeer(iface.Name, wg.PeerConfig{PublicKey: pub, PresharedKey: psk, AllowedIP: after.AllowedIPs}); err != nil {
-			slog.Warn("claim pubkey: add to kernel (will sync on reconcile)", "peer", t.PeerID, "err", err)
-		}
-	}
+	// Record the key as managed (SyncConf) before it reaches the kernel: a
+	// key found in the kernel that is not managed is a hand-configured peer.
 	if h.recon != nil {
 		if err := h.recon.SyncConf(iface.Name); err != nil {
 			slog.Warn("claim pubkey: sync server conf", "iface", iface.Name, "err", err)
+		}
+	}
+	if after.Active(time.Now()) {
+		if err := h.mgr.AddPeer(iface.Name, wg.PeerConfig{PublicKey: pub, PresharedKey: psk, AllowedIP: after.AllowedIPs}); err != nil {
+			slog.Warn("claim pubkey: add to kernel (will sync on reconcile)", "peer", t.PeerID, "err", err)
 		}
 	}
 

@@ -41,6 +41,10 @@ var errCustomNoRoutes = errors.New("route_mode custom needs at least one network
 
 var errPeerExpired = errors.New("peer has expired — set a new expires_at (or null) to enable it again")
 
+// errHandConfiguredKey refuses a public key that belongs to a peer configured
+// by hand in the kernel (e.g. a site-to-site [Peer] of wg0.conf).
+var errHandConfiguredKey = errors.New("public key belongs to a hand-configured peer on this interface (wg0.conf); wgmanage does not take it over")
+
 // revokeTokens invalidates all claim links of a peer: after a key rotation,
 // disable or delete an old link must not hand out a configuration.
 func (h *PeersHandler) revokeTokens(peerID, op string) {
@@ -234,6 +238,10 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, store.ErrDuplicatePublicKey, http.StatusConflict)
 			return
 		}
+		if h.recon != nil && h.recon.HandConfiguredKey(ifaceName, pub) {
+			jsonError(w, errHandConfiguredKey, http.StatusConflict)
+			return
+		}
 		kp.PublicKey, kp.PrivateKey, keyOrigin = pub, "", model.KeyOriginClient
 	}
 
@@ -268,10 +276,12 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 	peer.AllowedIPs = allocatedIP
 
+	// Record the key as managed (SyncConf) before it reaches the kernel: a
+	// key found in the kernel that is not managed is a hand-configured peer.
+	h.syncConf(ifaceName, "add")
 	if err := h.mgr.AddPeer(ifaceName, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
 		slog.Warn("wgctrl add peer (will sync on reconcile)", "peer", peer.Name, "err", err)
 	}
-	h.syncConf(ifaceName, "add")
 
 	jsonOK(w, peer)
 }
@@ -529,6 +539,8 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("rotate keys: remove old key from kernel (will sync on reconcile)", "peer", peerID, "err", err)
 		}
 	}
+	// Record the new key as managed before it reaches the kernel.
+	h.syncConf(ifaceName, "rotate-keys")
 	// A disabled or expired peer must stay out of the kernel.
 	if old.Active(time.Now()) {
 		rotated := old
@@ -537,7 +549,6 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("rotate keys: wgctrl add (will sync on reconcile)", "peer", peerID, "err", err)
 		}
 	}
-	h.syncConf(ifaceName, "rotate-keys")
 
 	jsonOK(w, map[string]string{
 		"public_key": kp.PublicKey,
