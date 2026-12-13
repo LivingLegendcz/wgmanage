@@ -142,7 +142,9 @@ func (s *sourceSampler) sourceKey(ip string) string {
 	for i := len(levels) - 2; i >= 0; i-- {
 		child := prefixKey(a, levels[i])
 		if !s.opened[child] {
-			if s.children[cur] >= s.fanout {
+			// The table of opened prefixes is bounded like the sources:
+			// when it is full, addresses count as their coarsest prefix.
+			if s.children[cur] >= s.fanout || len(s.opened) >= s.maxKeys {
 				break
 			}
 			s.children[cur]++
@@ -187,6 +189,10 @@ func (s *sourceSampler) log(ip string, level slog.Level, msg string, args ...any
 	}
 	var ok bool
 	switch {
+	case c == nil && s.n < s.burst:
+		// Table full: the line still gets a share of the global budget.
+		ok = true
+		s.n++
 	case c == nil:
 		s.untracked++
 	case c.logged == 0:
@@ -198,7 +204,7 @@ func (s *sourceSampler) log(ip string, level slog.Level, msg string, args ...any
 		c.suppressed++
 		c.ip = ip
 	}
-	if ok {
+	if ok && c != nil {
 		c.logged++
 	}
 	s.mu.Unlock()

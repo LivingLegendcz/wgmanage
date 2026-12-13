@@ -46,6 +46,16 @@ func TestClientIPTrustedProxies(t *testing.T) {
 			}
 		})
 	}
+	mapped, err := ParseTrustedProxies([]string{"::ffff:127.0.0.0/104"})
+	if err != nil || mapped[0].String() != "127.0.0.0/8" {
+		t.Fatalf("mapped prefix: %v %v", mapped, err)
+	}
+	for v, want := range map[string]bool{"127.0.0.1": false, "10.0.0.0/8": true, "10.1.0.0/16": false, "203.0.113.0/24": true, "0.0.0.0/0": true, "fd00::/64": false, "::/0": true} {
+		p, _ := ParseTrustedProxies([]string{v})
+		if got := BroadProxy(p[0]); got != want {
+			t.Errorf("BroadProxy(%s) = %v, want %v", v, got, want)
+		}
+	}
 	if _, err := ParseTrustedProxies([]string{"nope"}); err == nil {
 		t.Fatal("invalid proxy accepted")
 	}

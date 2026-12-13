@@ -134,3 +134,48 @@ func TestSourceSamplerCollapsesLargeRanges(t *testing.T) {
 		t.Fatal("first line of a new source was suppressed")
 	}
 }
+
+// The limiter's table of clients is bounded; clients already in it keep
+// their budget when it is full.
+func TestSlidingWindowBoundedTable(t *testing.T) {
+	l := newSlidingWindow(5, time.Minute)
+	l.maxEntries = 100
+	now := time.Unix(1000, 0)
+	if !l.allow("known", now) {
+		t.Fatal("first request refused")
+	}
+	for i := 0; i < 100000; i++ {
+		l.allow(fmt.Sprintf("2001:db8:%x::/64", i), now)
+	}
+	if n := len(l.entries); n > 100 {
+		t.Fatalf("%d entries, cap is 100", n)
+	}
+	if !l.allow("known", now) {
+		t.Fatal("known client refused while the table is full")
+	}
+	// Entries age out and new clients get in again.
+	now = now.Add(3 * time.Minute)
+	if !l.allow("new", now) {
+		t.Fatal("new client refused after the table aged out")
+	}
+}
+
+// The helper tables of the sampler are bounded too, and a full table still
+// lets lines through within the global budget.
+func TestSourceSamplerBoundedTables(t *testing.T) {
+	s, buf, _ := testSampler(t, securityLogPerSource, securityLogBurst)
+	s.maxKeys = 1000
+	for i := 0; i < 200000; i++ { // one address in each of many IPv6 /32s
+		ip := fmt.Sprintf("2001:%x:%x::1", i/256, i%256*256)
+		s.log(ip, slog.LevelWarn, "auth failed", "ip", ip)
+	}
+	if len(s.perKey) > 1000 || len(s.opened) > 1000 || len(s.children) > 2000 {
+		t.Fatalf("tables: %d sources, %d opened, %d parents", len(s.perKey), len(s.opened), len(s.children))
+	}
+	buf.Reset()
+	s.n = 0 // a window whose budget is not used up
+	s.log("198.51.100.7", slog.LevelWarn, "auth failed", "ip", "198.51.100.7")
+	if !strings.Contains(buf.String(), "ip=198.51.100.7") {
+		t.Fatal("line refused while the global budget has room")
+	}
+}

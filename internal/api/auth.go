@@ -73,9 +73,24 @@ func ParseTrustedProxies(list []string) ([]netip.Prefix, error) {
 			}
 			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
 		}
+		// An IPv4-mapped prefix (::ffff:127.0.0.0/104) would never match,
+		// because client addresses are unmapped: store it as IPv4.
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
 		out = append(out, p.Masked())
 	}
 	return out, nil
+}
+
+// BroadProxy reports whether a trusted proxy prefix is suspiciously broad
+// or public: every address in it may set the client IP of its requests.
+func BroadProxy(p netip.Prefix) bool {
+	a := p.Addr()
+	if a.Is4() && p.Bits() < 16 || a.Is6() && p.Bits() < 48 {
+		return true
+	}
+	return !(a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast())
 }
 
 func trusted(a netip.Addr, proxies []netip.Prefix) bool {
@@ -180,12 +195,18 @@ func rateKeyBits(ip string, bits int) string {
 // slidingWindow is a sliding-window-counter limiter: the previous minute's
 // count is weighted by how much of it still overlaps the window, so a burst
 // at a window boundary cannot reach 2× the limit.
+//
+// The table of clients is bounded (maxEntries), so a holder of a huge IPv6
+// range cannot grow it without limit: idle entries are dropped at most once
+// per half window, and when the table is still full a new client is refused
+// until entries age out. Clients already in the table keep their budget.
 type slidingWindow struct {
-	mu      sync.Mutex
-	max     int
-	window  time.Duration
-	entries map[string]*swEntry
-	calls   int
+	mu         sync.Mutex
+	max        int
+	window     time.Duration
+	entries    map[string]*swEntry
+	maxEntries int
+	lastSweep  time.Time
 }
 
 type swEntry struct {
@@ -193,26 +214,36 @@ type swEntry struct {
 	prev, cur int
 }
 
+// rateLimitMaxEntries bounds each limiter's table (about 100 bytes each).
+const rateLimitMaxEntries = 100000
+
 func newSlidingWindow(max int, window time.Duration) *slidingWindow {
-	return &slidingWindow{max: max, window: window, entries: map[string]*swEntry{}}
+	return &slidingWindow{max: max, window: window, entries: map[string]*swEntry{}, maxEntries: rateLimitMaxEntries}
+}
+
+func (l *slidingWindow) sweepLocked(now time.Time) {
+	l.lastSweep = now
+	for k, e := range l.entries {
+		if now.Sub(e.start) > 2*l.window {
+			delete(l.entries, k)
+		}
+	}
 }
 
 // allow records a request for key and reports whether it is within the limit.
 func (l *slidingWindow) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calls++
-	if l.calls%1024 == 0 {
-		for k, e := range l.entries { // drop idle entries (no goroutine needed)
-			if now.Sub(e.start) > 2*l.window {
-				delete(l.entries, k)
-			}
-		}
+	if now.Sub(l.lastSweep) >= l.window/2 {
+		l.sweepLocked(now)
 	}
 	start := now.Truncate(l.window)
 	e, ok := l.entries[key]
 	switch {
 	case !ok:
+		if len(l.entries) >= l.maxEntries {
+			return false
+		}
 		e = &swEntry{start: start}
 		l.entries[key] = e
 	case start.Sub(e.start) == l.window:
