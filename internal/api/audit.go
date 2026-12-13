@@ -167,7 +167,7 @@ func (s *Server) audited(spec auditSpec) func(http.Handler) http.Handler {
 			// A claim request whose token is unknown says nothing about a
 			// peer and can be sent by anyone: cap those entries.
 			if spec.actor == actorClaim && ev.Outcome != audit.OK && ev.PeerID == "" && !s.allowAnonAudit(ev.IP) {
-				requestLogs.log(slog.LevelWarn, "audit: "+spec.action+" not recorded (limit reached)", "ip", ev.IP, "status", cw.status)
+				securityLogs.log(ev.IP, slog.LevelWarn, "audit: "+spec.action+" not recorded (limit reached)", "ip", ev.IP, "status", cw.status)
 				return
 			}
 			_ = s.o.Audit.Record(ev)
@@ -243,7 +243,7 @@ func (s *Server) auditAuthFailures(next http.Handler) http.Handler {
 		}
 		ip := clientIP(r)
 		if !s.allowAnonAudit(ip) {
-			requestLogs.log(slog.LevelWarn, "audit: auth.failed not recorded (limit reached)", "ip", ip, "method", truncatePath(r.Method, 32),
+			securityLogs.log(ip, slog.LevelWarn, "audit: auth.failed not recorded (limit reached)", "ip", ip, "method", truncatePath(r.Method, 32),
 				"path", truncatePath(r.URL.Path, authFailedMaxPath))
 			return
 		}
