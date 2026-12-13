@@ -41,10 +41,6 @@ var errCustomNoRoutes = errors.New("route_mode custom needs at least one network
 
 var errPeerExpired = errors.New("peer has expired — set a new expires_at (or null) to enable it again")
 
-// errHandConfiguredKey refuses a public key that belongs to a peer configured
-// by hand in the kernel (e.g. a site-to-site [Peer] of wg0.conf).
-var errHandConfiguredKey = errors.New("public key belongs to a hand-configured peer on this interface (wg0.conf); wgmanage does not take it over")
-
 // revokeTokens invalidates all claim links of a peer: after a key rotation,
 // disable or delete an old link must not hand out a configuration.
 func (h *PeersHandler) revokeTokens(peerID, op string) {
@@ -79,6 +75,13 @@ func (h *PeersHandler) reconcile(op string) {
 	if err := h.recon.Reconcile(); err != nil {
 		slog.Warn("reconcile after "+op, "err", err)
 	}
+}
+
+// managed reports whether pub may be removed from the kernel directly: only
+// keys wgmanage manages, never a hand-configured peer whose key a declared
+// peer shares.
+func (h *PeersHandler) managed(ifaceName, pub string) bool {
+	return h.recon == nil || h.recon.IsManaged(ifaceName, pub)
 }
 
 func (h *PeersHandler) syncConf(ifaceName, op string) {
@@ -238,9 +241,15 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, store.ErrDuplicatePublicKey, http.StatusConflict)
 			return
 		}
-		if h.recon != nil && h.recon.HandConfiguredKey(ifaceName, pub) {
-			jsonError(w, errHandConfiguredKey, http.StatusConflict)
-			return
+		if h.recon != nil {
+			if err := h.recon.CheckClientKey(ifaceName, pub); err != nil {
+				code := http.StatusConflict
+				if errors.Is(err, wg.ErrKernelStateUnknown) {
+					code = http.StatusServiceUnavailable
+				}
+				jsonError(w, err, code)
+				return
+			}
 		}
 		kp.PublicKey, kp.PrivateKey, keyOrigin = pub, "", model.KeyOriginClient
 	}
@@ -430,8 +439,10 @@ func (h *PeersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("delete peer: remove secret", "peer", peerID, "err", err)
 	}
 	h.revokeTokens(peerID, "delete")
-	if err := h.mgr.RemovePeer(ifaceName, pubKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
-		slog.Warn("delete peer: remove from kernel", "peer", peerID, "err", err)
+	if h.managed(ifaceName, pubKey) {
+		if err := h.mgr.RemovePeer(ifaceName, pubKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
+			slog.Warn("delete peer: remove from kernel", "peer", peerID, "err", err)
+		}
 	}
 	h.syncConf(ifaceName, "delete")
 
@@ -534,7 +545,7 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if old.PublicKey != "" {
+	if old.PublicKey != "" && h.managed(ifaceName, old.PublicKey) {
 		if err := h.mgr.RemovePeer(ifaceName, old.PublicKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
 			slog.Warn("rotate keys: remove old key from kernel (will sync on reconcile)", "peer", peerID, "err", err)
 		}

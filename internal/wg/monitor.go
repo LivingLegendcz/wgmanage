@@ -35,6 +35,17 @@ type Monitor struct {
 	// OnAutoDisable (optional) is called after the monitor disabled a peer
 	// (reason "expired" or "idle"), e.g. to write the audit log.
 	OnAutoDisable func(iface string, p model.Peer, reason string)
+	// IsManaged (optional) reports whether a key may be removed from the
+	// kernel: a peer that declares the key of a hand-configured peer must not
+	// remove that peer when it is disabled.
+	IsManaged func(iface, pub string) bool
+	// OnInterfaceUp (optional) is called when the stats of an interface are
+	// read for the first time or again after a failure, e.g. to reconcile:
+	// peers added while the interface was down reach the kernel, and its
+	// hand-configured peers become known.
+	OnInterfaceUp func(iface string)
+	// seenUp remembers interfaces whose stats were read successfully.
+	seenUp map[string]bool
 	// statsDown remembers interfaces whose stats failed, so that a missing
 	// interface is logged once instead of on every tick.
 	statsDown map[string]bool
@@ -93,10 +104,18 @@ func (m *Monitor) RunCycle(now time.Time) {
 			}
 			continue
 		}
-		if m.statsDown[ifaceName] {
+		wasDown := m.statsDown[ifaceName]
+		if wasDown {
 			slog.Info("monitor: interface stats available again", "iface", ifaceName)
 			delete(m.statsDown, ifaceName)
 		}
+		if m.seenUp == nil {
+			m.seenUp = map[string]bool{}
+		}
+		if (wasDown || !m.seenUp[ifaceName]) && m.OnInterfaceUp != nil {
+			m.OnInterfaceUp(ifaceName)
+		}
+		m.seenUp[ifaceName] = true
 		statsMap := make(map[string]PeerStats, len(stats))
 		for _, s := range stats {
 			statsMap[s.PublicKey] = s
@@ -144,8 +163,10 @@ func (m *Monitor) disable(ifaceName string, peer model.Peer, reason string) {
 		slog.Error("monitor: disable peer in store", "peer", peer.Name, "reason", reason, "err", err)
 		return
 	}
-	if err := m.Mgr.RemovePeer(ifaceName, peer.PublicKey); err != nil {
-		slog.Debug("monitor: remove disabled peer from kernel", "peer", peer.Name, "err", err)
+	if m.IsManaged == nil || m.IsManaged(ifaceName, peer.PublicKey) {
+		if err := m.Mgr.RemovePeer(ifaceName, peer.PublicKey); err != nil {
+			slog.Debug("monitor: remove disabled peer from kernel", "peer", peer.Name, "err", err)
+		}
 	}
 	if m.Tokens != nil {
 		if _, err := m.Tokens.RevokeForPeer(peer.ID); err != nil {

@@ -102,7 +102,17 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 		claimJSONError(w, claimStatusMessage(404), http.StatusNotFound)
 		return
 	}
-	if pf.PublicKeyInUse(pub, t.PeerID) || (h.recon != nil && h.recon.HandConfiguredKey(iface.Name, pub)) {
+	if h.recon != nil {
+		switch err := h.recon.CheckClientKey(iface.Name, pub); {
+		case errors.Is(err, wg.ErrKernelStateUnknown):
+			claimJSONError(w, claimStatusMessage(503), http.StatusServiceUnavailable)
+			return
+		case err != nil:
+			claimJSONError(w, "Tento klíč už je použit, obnovte stránku a zkuste to znovu.", http.StatusConflict)
+			return
+		}
+	}
+	if pf.PublicKeyInUse(pub, t.PeerID) {
 		claimJSONError(w, "Tento klíč už je použit, obnovte stránku a zkuste to znovu.", http.StatusConflict)
 		return
 	}
@@ -152,7 +162,9 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Swap the key in the kernel; the reconciler fixes anything that fails here.
-	if before.PublicKey != "" && before.PublicKey != pub {
+	// Only a managed key is removed: a peer that declared the key of a
+	// hand-configured peer must not remove that peer.
+	if before.PublicKey != "" && before.PublicKey != pub && (h.recon == nil || h.recon.IsManaged(iface.Name, before.PublicKey)) {
 		if err := h.mgr.RemovePeer(iface.Name, before.PublicKey); err != nil && !errors.Is(err, wg.ErrUnavailable) {
 			slog.Warn("claim pubkey: remove old key from kernel", "peer", t.PeerID, "err", err)
 		}

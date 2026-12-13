@@ -211,7 +211,12 @@ func serveCmd() *cobra.Command {
 
 			go wg.WatchPeersFile(ctx, d.peers.Path(), d.recon)
 			go wg.StartMonitor(ctx, &wg.Monitor{
-				Mgr: d.mgr, Peers: d.peers, Tokens: d.tokens,
+				Mgr: d.mgr, Peers: d.peers, Tokens: d.tokens, IsManaged: d.recon.IsManaged,
+				OnInterfaceUp: func(iface string) {
+					if err := d.recon.Reconcile(); err != nil {
+						slog.Warn("reconcile after interface up", "iface", iface, "err", err)
+					}
+				},
 				Activity: d.activity, IdleAfter: cfg.WG.IdleAfter(), IdleDisable: cfg.WG.IdleDisable(),
 				OnAutoDisable: func(iface string, p model.Peer, reason string) {
 					if err := d.auditLog.Record(audit.Event{
@@ -402,7 +407,10 @@ func peerCmd() *cobra.Command {
 				if pf.PublicKeyInUse(pub, "") {
 					return store.ErrDuplicatePublicKey
 				}
-				if d.recon.HandConfiguredKey(iface, pub) {
+				switch err := d.recon.CheckClientKey(iface, pub); {
+				case errors.Is(err, wg.ErrKernelStateUnknown):
+					return fmt.Errorf("rozhraní %s neběží a jeho ručně nastavené peery zatím nejsou známé; zkus to, až poběží", iface)
+				case err != nil:
 					return fmt.Errorf("veřejný klíč patří ručně nastavenému peeru na %s (wg0.conf), wgmanage ho nepřevezme", iface)
 				}
 				kp.PublicKey, kp.PrivateKey, keyOrigin = pub, "", model.KeyOriginClient
@@ -627,8 +635,11 @@ func peerDeleteCmd() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "⚠ smazání klíče: %v\n", err)
 			}
 			revokePeerTokens(d, peerID)
-			if err := d.mgr.RemovePeer(iface, peer.PublicKey); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ odebrání z kernelu: %v\n", err)
+			// Only a managed key: never a hand-configured peer whose key this peer shares.
+			if d.recon.IsManaged(iface, peer.PublicKey) {
+				if err := d.mgr.RemovePeer(iface, peer.PublicKey); err != nil {
+					fmt.Fprintf(os.Stderr, "⚠ odebrání z kernelu: %v\n", err)
+				}
 			}
 			if err := d.recon.SyncConf(iface); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ zápis %s: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
