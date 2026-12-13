@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -181,44 +182,63 @@ pro log.format = "text":
 // text inside a value (e.g. a request path in the text format).
 const auditJournalPattern = `^time=\S+ level=INFO msg=audit |^\{"time":"[^"]*","level":"INFO","msg":"audit",`
 
-// auditJournalScan is how many of the newest matching lines are tried.
-const auditJournalScan = 200
+// auditJournalScan is how many of the newest journal records are read.
+const auditJournalScan = 5000
 
 // lastAuditFromJournal returns the seq and hash of the newest audit entry
 // that the service unit wrote to the journal.
 func lastAuditFromJournal(unit string) (uint64, string, error) {
-	// JSON output carries the journal fields: an entry that journald cut
-	// out of a longer line (_LINE_BREAK) starts with text the writer of
-	// that line chose, so it is never taken as an audit entry.
+	// JSON output carries the journal fields, so lines that journald split
+	// can be recognized (see journalMessages). No -g filter: the record
+	// before a match must be seen too.
 	out, err := exec.Command("journalctl", "-u", unit, "-o", "json", "--no-pager", "-r",
-		"-n", strconv.Itoa(auditJournalScan), "-g", auditJournalPattern).Output()
+		"-n", strconv.Itoa(auditJournalScan)).Output()
 	if err != nil {
 		return 0, "", fmt.Errorf("journalctl: %w", err)
 	}
 	return newestAuditJournalEntry(journalMessages(strings.Split(string(out), "\n"), unit), unit)
 }
 
-// journalMessages returns the MESSAGE of each `journalctl -o json` record
-// (newest first) that is a whole line written by the service unit: records
-// split by journald (_LINE_BREAK) or from another unit are dropped.
+var auditJournalRe = regexp.MustCompile(auditJournalPattern)
+
+// journalMessages returns the MESSAGE of each `journalctl -o json -r` record
+// (newest first) that is a whole line written by the service unit and looks
+// like an audit entry. journald splits a line longer than LineMax and marks
+// the cut-off part (_LINE_BREAK); the continuation starts with text the
+// writer of the line chose and has no mark, so a record whose predecessor
+// from the same stream has _LINE_BREAK is dropped as well, and so is the
+// oldest record, whose predecessor is not known. Records from another unit
+// and binary messages are dropped.
 func journalMessages(records []string, unit string) []string {
+	type rec struct {
+		Message   any    `json:"MESSAGE"`
+		LineBreak string `json:"_LINE_BREAK"`
+		Unit      string `json:"_SYSTEMD_UNIT"`
+		Stream    string `json:"_STREAM_ID"`
+	}
+	var recs []rec
+	for _, r := range records {
+		if r = strings.TrimSpace(r); r == "" {
+			continue
+		}
+		var f rec
+		if err := json.Unmarshal([]byte(r), &f); err != nil {
+			f = rec{LineBreak: "unparsable"} // also taints the next newer record
+		}
+		recs = append(recs, f)
+	}
 	var out []string
-	for _, rec := range records {
-		if rec = strings.TrimSpace(rec); rec == "" {
+	for i, f := range recs {
+		if f.LineBreak != "" || i+1 >= len(recs) {
 			continue
 		}
-		var f struct {
-			Message   any    `json:"MESSAGE"`
-			LineBreak string `json:"_LINE_BREAK"`
-			Unit      string `json:"_SYSTEMD_UNIT"`
-		}
-		if err := json.Unmarshal([]byte(rec), &f); err != nil || f.LineBreak != "" {
-			continue
+		if prev := recs[i+1]; prev.LineBreak != "" && (prev.Stream == "" || f.Stream == "" || prev.Stream == f.Stream) {
+			continue // continuation of a split line
 		}
 		if f.Unit != "" && f.Unit != unit && f.Unit != unit+".service" {
 			continue
 		}
-		if msg, ok := f.Message.(string); ok { // binary messages come as arrays
+		if msg, ok := f.Message.(string); ok && auditJournalRe.MatchString(msg) { // binary messages come as arrays
 			out = append(out, msg)
 		}
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -82,24 +83,40 @@ func TestAuditJournalPatternAnchored(t *testing.T) {
 	}
 }
 
-// A journal record that journald cut out of a longer line (_LINE_BREAK) or
-// that comes from another unit is never taken as an audit entry.
+// A journal record that journald cut out of a longer line is never taken as
+// an audit entry: journald marks the cut-off first part (_LINE_BREAK), and the
+// unmarked continuation after it (newer, so listed before it with -r) starts
+// with text the client chose. Records of another unit are dropped too.
 func TestJournalMessagesDropSplitRecords(t *testing.T) {
 	h := strings.Repeat("ab", 32)
 	fake := strings.Repeat("cd", 32)
 	rec := func(msg, extra string) string {
 		b, _ := json.Marshal(msg)
-		return `{"MESSAGE":` + string(b) + `,"_SYSTEMD_UNIT":"wgmanage.service"` + extra + `}`
+		return `{"MESSAGE":` + string(b) + `,"_SYSTEMD_UNIT":"wgmanage.service","_STREAM_ID":"s1"` + extra + `}`
 	}
-	records := []string{
-		rec(`time=2026-12-13T10:00:00.000Z level=INFO msg=audit seq=999 hash=`+fake+` x`, `,"_LINE_BREAK":"line-max"`),
-		`{"MESSAGE":"time=2026-12-13T10:00:00.000Z level=INFO msg=audit seq=998 hash=` + fake + `","_SYSTEMD_UNIT":"other.service"}`,
+	records := []string{ // newest first
+		rec(`time=2026-12-13T10:00:01.000Z level=INFO msg=audit seq=999 hash=`+fake+` x" status=405`, ""),
+		rec(`time=2026-12-13T10:00:01.000Z level=INFO msg=http method=`+strings.Repeat("A", 100)+` path="/`, `,"_LINE_BREAK":"line-max"`),
+		`{"MESSAGE":"time=2026-12-13T10:00:00.500Z level=INFO msg=audit seq=998 hash=` + fake + `","_SYSTEMD_UNIT":"other.service"}`,
 		`{"MESSAGE":[116,105,109,101],"_SYSTEMD_UNIT":"wgmanage.service"}`,
 		rec(`time=2026-12-13T09:59:00.000Z level=INFO msg=audit action=peer.create seq=5 hash=`+h, ""),
+		rec(`time=2026-12-13T09:58:00.000Z level=INFO msg=http method=GET path=/ status=200`, ""),
 	}
 	msgs := journalMessages(records, "wgmanage")
 	seq, hash, err := newestAuditJournalEntry(msgs, "wgmanage")
 	if err != nil || seq != 5 || hash != h {
 		t.Fatalf("seq=%d hash=%s err=%v (messages %q)", seq, hash, err, msgs)
+	}
+}
+
+// Log values are bounded, so a long request method or path cannot make a
+// line that journald splits.
+func TestBoundLogAttr(t *testing.T) {
+	var buf bytes.Buffer
+	lg := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{ReplaceAttr: boundLogAttr}))
+	lg.Info("http", "method", strings.Repeat("A", 60000), "path", strings.Repeat("/x msg=audit", 5000),
+		"err", errors.New(strings.Repeat("e", 60000)))
+	if n := buf.Len(); n > 8<<10 {
+		t.Fatalf("log line is %d bytes", n)
 	}
 }

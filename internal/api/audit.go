@@ -243,7 +243,7 @@ func (s *Server) auditAuthFailures(next http.Handler) http.Handler {
 		}
 		ip := clientIP(r)
 		if !s.allowAnonAudit(ip) {
-			slog.Warn("audit: auth.failed not recorded (limit reached)", "ip", ip, "method", r.Method,
+			slog.Warn("audit: auth.failed not recorded (limit reached)", "ip", ip, "method", truncatePath(r.Method, 32),
 				"path", truncatePath(r.URL.Path, authFailedMaxPath))
 			return
 		}
@@ -253,7 +253,7 @@ func (s *Server) auditAuthFailures(next http.Handler) http.Handler {
 			RequestID: middleware.GetReqID(r.Context()),
 			Action:    "auth.failed",
 			Outcome:   audit.Denied,
-			Details:   map[string]any{"method": r.Method, "path": truncatePath(r.URL.Path, authFailedMaxPath)},
+			Details:   map[string]any{"method": truncatePath(r.Method, 32), "path": truncatePath(r.URL.Path, authFailedMaxPath)},
 		})
 	})
 }
