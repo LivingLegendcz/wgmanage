@@ -150,3 +150,37 @@ func TestResplitIntoSmallRotatedFilesDetected(t *testing.T) {
 		t.Fatalf("history removed by re-splitting not detected: %+v", res)
 	}
 }
+
+// Padding re-split files to maxSize with blank lines or whitespace inside the
+// JSON does not hide removed history: only lines exactly as written count.
+func TestPaddedResplitDetected(t *testing.T) {
+	for name, pad := range map[string]func(line []byte, n int) []byte{
+		"blank lines": func(line []byte, n int) []byte {
+			return append(append(line, '\n'), bytes.Repeat([]byte("\n"), n)...)
+		},
+		"whitespace in JSON": func(line []byte, n int) []byte {
+			return append(append([]byte("{"+string(bytes.Repeat([]byte(" "), n))), line[1:]...), '\n')
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, dir := smallLog(t, 4)
+			for i := 0; i < 400; i++ {
+				record(t, l, "peer.create")
+			}
+			base := filepath.Join(dir, FileName)
+			one, _ := os.ReadFile(RotatedPath(base, 1))
+			lines := bytes.Split(bytes.TrimRight(one, "\n"), []byte("\n"))
+			n := len(lines)
+			for i := 1; i <= 4; i++ {
+				os.Remove(RotatedPath(base, i))
+			}
+			for i := 0; i < 4; i++ {
+				line := append([]byte(nil), lines[n-4+i]...)
+				os.WriteFile(RotatedPath(base, 4-i), pad(line, 2048), 0600)
+			}
+			if res := l.Verify(); res.OK {
+				t.Fatalf("padded re-split not detected: %+v", res)
+			}
+		})
+	}
+}
