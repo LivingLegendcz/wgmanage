@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -40,9 +41,14 @@ type ServerConfig struct {
 	// InsecureHTTP serves plain HTTP when no domain is configured. By default
 	// a self-signed certificate is used instead, because API keys and private
 	// keys must never travel unencrypted. Only for local development.
-	InsecureHTTP bool   `toml:"insecure_http"`
-	DataDir      string `toml:"data_dir"`
-	MasterSecret string `toml:"master_secret"`
+	InsecureHTTP bool `toml:"insecure_http"`
+	// TrustedProxies lists reverse proxies (CIDRs or addresses) in front of
+	// wgmanage. Only for requests from them is X-Forwarded-For used to find
+	// the client IP (rate limits, allowlist, logs for fail2ban). Empty = no
+	// proxy: the TCP peer is the client and forwarding headers are ignored.
+	TrustedProxies []string `toml:"trusted_proxies"`
+	DataDir        string   `toml:"data_dir"`
+	MasterSecret   string   `toml:"master_secret"`
 }
 
 // PublicHost returns the best available public address for this server.
@@ -179,6 +185,13 @@ func (c *Config) Validate() error {
 	case "", "mark", "disable":
 	default:
 		return fmt.Errorf(`wireguard.idle_action must be "mark" or "disable", got %q`, c.WG.IdleAction)
+	}
+	for _, v := range c.Server.TrustedProxies {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(v)); err != nil {
+			if _, err := netip.ParseAddr(strings.TrimSpace(v)); err != nil {
+				return fmt.Errorf("server.trusted_proxies: %q is not an address or CIDR", v)
+			}
+		}
 	}
 	if c.WG.NATInterface != "" {
 		if err := validate.InterfaceName(c.WG.NATInterface); err != nil {
