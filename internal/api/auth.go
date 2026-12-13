@@ -28,7 +28,7 @@ func BearerAuth(apiKey string) func(http.Handler) http.Handler {
 			if !ok || len(apiKeyBytes) == 0 || token == "" ||
 				subtle.ConstantTimeCompare([]byte(token), apiKeyBytes) != 1 {
 				// Structured line for fail2ban & co.
-				requestLogs.log(slog.LevelWarn, "auth failed", "ip", clientIP(r), "path", logPath(r.URL.Path), "has_token", token != "")
+				securityLogs.log(clientIP(r), slog.LevelWarn, "auth failed", "ip", clientIP(r), "path", logPath(r.URL.Path), "has_token", token != "")
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -73,7 +73,7 @@ func IPAllowlist(cidrs []string) func(http.Handler) http.Handler {
 					return
 				}
 			}
-			requestLogs.log(slog.LevelWarn, "admin access denied by allowed_admin_cidrs", "ip", clientIP(r), "path", logPath(r.URL.Path))
+			securityLogs.log(clientIP(r), slog.LevelWarn, "admin access denied by allowed_admin_cidrs", "ip", clientIP(r), "path", logPath(r.URL.Path))
 			http.Error(w, "forbidden", http.StatusForbidden)
 		})
 	}
