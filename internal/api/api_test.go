@@ -30,6 +30,8 @@ type mockManager struct {
 	mu         sync.Mutex
 	addedPeers map[string]wg.PeerConfig
 	stats      []wg.PeerStats
+	statsErr   error    // when set, Stats fails (interface down)
+	removed    []string // keys passed to RemovePeer
 }
 
 func (m *mockManager) AddPeer(_ string, pc wg.PeerConfig) error {
@@ -42,6 +44,7 @@ func (m *mockManager) RemovePeer(_, pubKey string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.addedPeers, pubKey)
+	m.removed = append(m.removed, pubKey)
 	return nil
 }
 func (m *mockManager) has(pubKey string) bool {
@@ -53,6 +56,9 @@ func (m *mockManager) has(pubKey string) bool {
 func (m *mockManager) Stats(_ string) ([]wg.PeerStats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.statsErr != nil {
+		return nil, m.statsErr
+	}
 	return m.stats, nil
 }
 func (m *mockManager) DevicePublicKey(_ string) (string, error) {

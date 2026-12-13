@@ -231,15 +231,34 @@ func WriteManagedKeys(dataDir, ifaceName string, data []byte) error {
 	return store.AtomicWriteBytes(ManagedKeysPath(dataDir, ifaceName), data, 0600)
 }
 
-// managedKeysContent renders the managed-keys file for the keys in m.
-func managedKeysContent(m map[string]bool) string {
+// ForeignKeysPath returns the file that lists the public keys of the
+// hand-configured peers last seen in the kernel on ifaceName.
+func ForeignKeysPath(dataDir, ifaceName string) string {
+	return filepath.Join(dataDir, ifaceName+".foreign")
+}
+
+// WriteForeignKeys writes the foreign-keys file of ifaceName atomically.
+func WriteForeignKeys(dataDir, ifaceName string, data []byte) error {
+	if err := validate.InterfaceName(ifaceName); err != nil {
+		return err
+	}
+	return store.AtomicWriteBytes(ForeignKeysPath(dataDir, ifaceName), data, 0600)
+}
+
+const (
+	managedKeysHeader = "# Public keys wgmanage manages on this interface (generated, do not edit).\n"
+	foreignKeysHeader = "# Public keys of hand-configured peers seen in the kernel (generated, do not edit).\n"
+)
+
+// keysContent renders a keys file (managed or foreign keys) for the keys in m.
+func keysContent(header string, m map[string]bool) string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
 	var b strings.Builder
-	b.WriteString("# Public keys wgmanage manages on this interface (generated, do not edit).\n")
+	b.WriteString(header)
 	for _, k := range keys {
 		b.WriteString("PublicKey = " + k + "\n")
 	}
@@ -258,7 +277,7 @@ func AddManagedKeys(dataDir, ifaceName string, keys []string) error {
 	for _, k := range keys {
 		m[k] = true
 	}
-	return WriteManagedKeys(dataDir, ifaceName, []byte(managedKeysContent(m)))
+	return WriteManagedKeys(dataDir, ifaceName, []byte(keysContent(managedKeysHeader, m)))
 }
 
 var safePathRe = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
