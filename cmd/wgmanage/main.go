@@ -402,6 +402,9 @@ func peerCmd() *cobra.Command {
 				if pf.PublicKeyInUse(pub, "") {
 					return store.ErrDuplicatePublicKey
 				}
+				if d.recon.HandConfiguredKey(iface, pub) {
+					return fmt.Errorf("veřejný klíč patří ručně nastavenému peeru na %s (wg0.conf), wgmanage ho nepřevezme", iface)
+				}
 				kp.PublicKey, kp.PrivateKey, keyOrigin = pub, "", model.KeyOriginClient
 			}
 			peer := model.Peer{
@@ -423,11 +426,12 @@ func peerCmd() *cobra.Command {
 				_ = d.secrets.Delete(peer.ID)
 				return err
 			}
-			if err := d.mgr.AddPeer(iface, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ Peer uložen, ale do kernelu se nepřidal (je wg-quick spuštěn?): %v\n  Projeví se při příštím reconcile.\n", err)
-			}
+			// SyncConf first: it records the key as managed before it reaches the kernel.
 			if err := d.recon.SyncConf(iface); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ Zápis %s selhal: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
+			}
+			if err := d.mgr.AddPeer(iface, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
+				fmt.Fprintf(os.Stderr, "⚠ Peer uložen, ale do kernelu se nepřidal (je wg-quick spuštěn?): %v\n  Projeví se při příštím reconcile.\n", err)
 			}
 			d.audit("peer.create", iface, peer.ID, peer.Name, map[string]any{"allowed_ips": peer.AllowedIPs, "public_key": peer.PublicKey})
 			fmt.Printf("✓ Peer přidán\n  ID:         %s\n  Jméno:      %s\n  IP:         %s\n  Public key: %s\n  Směrování:  %s\n",

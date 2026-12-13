@@ -18,9 +18,16 @@ type IPConflict struct {
 	OtherPrefix netip.Prefix // the entry it overlaps
 	OtherID     string       // ID of the other peer ("" for a peer not managed by wgmanage)
 	OtherName   string
+	// SameKey is set when the peer declares the public key of a peer that
+	// wgmanage does not manage (a hand-configured kernel peer). Configuring
+	// it would rewrite that peer, so it is never configured.
+	SameKey bool
 }
 
 func (c IPConflict) Error() string {
+	if c.SameKey {
+		return fmt.Sprintf("public key belongs to peer %q, which is configured by hand and not managed by wgmanage", c.OtherName)
+	}
 	return fmt.Sprintf("AllowedIPs %s overlaps %s of peer %q", c.Prefix, c.OtherPrefix, c.OtherName)
 }
 
@@ -57,13 +64,25 @@ func (iface *Interface) ConflictFor(p Peer, now time.Time) *IPConflict {
 // the later one must not be configured in the kernel, otherwise it would take
 // them over. foreign are peers wgmanage does not manage (hand-written [Peer]
 // sections of the root-owned wg0.conf, seen in the kernel): they always win.
+// A peer that declares the public key of a foreign peer is a conflict too:
+// configuring it would rewrite the foreign peer's AllowedIPs and PSK.
 // Only reachable through a hand-edited peers.yaml or an import: the API and
 // CLI refuse to create such a state.
 func (iface *Interface) IPConflicts(now time.Time, foreign ...Peer) map[string]IPConflict {
 	out := map[string]IPConflict{}
+	foreignKeys := make(map[string]string, len(foreign))
+	for _, o := range foreign {
+		if o.PublicKey != "" {
+			foreignKeys[o.PublicKey] = o.Name
+		}
+	}
 	kept := append([]Peer(nil), foreign...)
 	for _, p := range iface.Peers {
 		if !p.Active(now) {
+			continue
+		}
+		if name, ok := foreignKeys[p.PublicKey]; ok {
+			out[p.ID] = IPConflict{OtherName: name, SameKey: true}
 			continue
 		}
 		mine := p.AllowedPrefixes()

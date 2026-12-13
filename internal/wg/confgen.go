@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -228,6 +229,36 @@ func WriteManagedKeys(dataDir, ifaceName string, data []byte) error {
 		return err
 	}
 	return store.AtomicWriteBytes(ManagedKeysPath(dataDir, ifaceName), data, 0600)
+}
+
+// managedKeysContent renders the managed-keys file for the keys in m.
+func managedKeysContent(m map[string]bool) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	b.WriteString("# Public keys wgmanage manages on this interface (generated, do not edit).\n")
+	for _, k := range keys {
+		b.WriteString("PublicKey = " + k + "\n")
+	}
+	return b.String()
+}
+
+// AddManagedKeys adds keys to the managed-keys file of ifaceName. Import uses
+// it to take over kernel peers on purpose: a key in the kernel that is not
+// managed is otherwise treated as a hand-configured peer and left alone.
+// A running service merges the file at its next reconcile.
+func AddManagedKeys(dataDir, ifaceName string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	m := ReadPeersFileKeys(ManagedKeysPath(dataDir, ifaceName))
+	for _, k := range keys {
+		m[k] = true
+	}
+	return WriteManagedKeys(dataDir, ifaceName, []byte(managedKeysContent(m)))
 }
 
 var safePathRe = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)

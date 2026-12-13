@@ -85,6 +85,11 @@ func TestReconcileUpdatesAndKeepsManualPeers(t *testing.T) {
 		// Expired peer still in the kernel (interface was down when it expired).
 		bob.PublicKey: {PublicKey: bob.PublicKey, AllowedIPs: []string{"10.10.0.3/32"}},
 	}}
+	// An earlier run managed bob (a key in the kernel that was never managed
+	// is a hand-configured peer and is left alone).
+	if err := WriteManagedKeys(dir, "wg0", []byte("PublicKey = "+bob.PublicKey+"\n")); err != nil {
+		t.Fatal(err)
+	}
 	r := NewReconciler(k, peers, secrets, dir)
 	if err := r.Reconcile(); err != nil {
 		t.Fatal(err)

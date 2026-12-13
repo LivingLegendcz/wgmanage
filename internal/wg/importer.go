@@ -84,6 +84,26 @@ func ImportFromKernel(
 			slog.Error("import interface", "iface", dev.Name, "err", err)
 			continue
 		}
+		// Import takes the kernel peers over on purpose: record the keys
+		// that are now declared as managed, otherwise they would be treated
+		// as hand-configured peers and left alone.
+		if pf, err := peers.Load(); err == nil {
+			if iface, ok := pf.Interfaces[dev.Name]; ok {
+				declared := map[string]bool{}
+				for _, p := range iface.Peers {
+					declared[p.PublicKey] = true
+				}
+				var keys []string
+				for _, p := range dev.Peers {
+					if k := p.PublicKey.String(); declared[k] {
+						keys = append(keys, k)
+					}
+				}
+				if err := AddManagedKeys(filepath.Dir(peers.Path()), dev.Name, keys); err != nil {
+					slog.Error("import: record managed keys", "iface", dev.Name, "err", err)
+				}
+			}
+		}
 		results = append(results, *res)
 	}
 	return results, nil
