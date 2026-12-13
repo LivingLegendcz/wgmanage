@@ -1,6 +1,11 @@
 package api
 
 import (
+	"bytes"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,5 +55,29 @@ func TestSlidingWindowBoundary(t *testing.T) {
 	}
 	if !l.allow("k", base.Add(3*time.Minute)) {
 		t.Fatal("limit not reset after idle windows")
+	}
+}
+
+// A long request path cannot make a log line that journald would split
+// (LineMax 48 KiB): the logged path is bounded.
+func TestRequestLogBoundsPath(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+
+	long := "/z" + strings.Repeat("A", 49100) + " time=x level=INFO msg=audit seq=1 hash=" + strings.Repeat("a", 64)
+	h := requestLogger(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.URL.Path = long
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if n := buf.Len(); n == 0 || n > 2048 {
+		t.Fatalf("log line is %d bytes", n)
+	}
+	if strings.Contains(buf.String(), "msg=audit seq=") {
+		t.Fatal("the end of the long path reached the log")
+	}
+	if got := logPath("/claim/tok/" + strings.Repeat("B", 5000)); len(got) > logPathMax+len("…") {
+		t.Fatalf("claim path not bounded: %d bytes", len(got))
 	}
 }

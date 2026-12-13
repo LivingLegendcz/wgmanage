@@ -187,12 +187,42 @@ const auditJournalScan = 200
 // lastAuditFromJournal returns the seq and hash of the newest audit entry
 // that the service unit wrote to the journal.
 func lastAuditFromJournal(unit string) (uint64, string, error) {
-	out, err := exec.Command("journalctl", "-u", unit, "-o", "cat", "--no-pager", "-r",
+	// JSON output carries the journal fields: an entry that journald cut
+	// out of a longer line (_LINE_BREAK) starts with text the writer of
+	// that line chose, so it is never taken as an audit entry.
+	out, err := exec.Command("journalctl", "-u", unit, "-o", "json", "--no-pager", "-r",
 		"-n", strconv.Itoa(auditJournalScan), "-g", auditJournalPattern).Output()
 	if err != nil {
 		return 0, "", fmt.Errorf("journalctl: %w", err)
 	}
-	return newestAuditJournalEntry(strings.Split(string(out), "\n"), unit)
+	return newestAuditJournalEntry(journalMessages(strings.Split(string(out), "\n"), unit), unit)
+}
+
+// journalMessages returns the MESSAGE of each `journalctl -o json` record
+// (newest first) that is a whole line written by the service unit: records
+// split by journald (_LINE_BREAK) or from another unit are dropped.
+func journalMessages(records []string, unit string) []string {
+	var out []string
+	for _, rec := range records {
+		if rec = strings.TrimSpace(rec); rec == "" {
+			continue
+		}
+		var f struct {
+			Message   any    `json:"MESSAGE"`
+			LineBreak string `json:"_LINE_BREAK"`
+			Unit      string `json:"_SYSTEMD_UNIT"`
+		}
+		if err := json.Unmarshal([]byte(rec), &f); err != nil || f.LineBreak != "" {
+			continue
+		}
+		if f.Unit != "" && f.Unit != unit && f.Unit != unit+".service" {
+			continue
+		}
+		if msg, ok := f.Message.(string); ok { // binary messages come as arrays
+			out = append(out, msg)
+		}
+	}
+	return out
 }
 
 // newestAuditJournalEntry returns seq and hash of the first line (newest
