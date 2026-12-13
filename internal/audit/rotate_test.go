@@ -124,3 +124,29 @@ func TestReadersRefuseSymlinkAndFIFO(t *testing.T) {
 		t.Fatal("verify accepted a FIFO")
 	}
 }
+
+// Deleting the old history and spreading the last valid entries over the
+// rotated slots (one entry per file) is reported: a real rotation only
+// produces files of at least maxSize.
+func TestResplitIntoSmallRotatedFilesDetected(t *testing.T) {
+	l, dir := smallLog(t, 4)
+	for i := 0; i < 400; i++ {
+		record(t, l, "peer.create")
+	}
+	if res := l.Verify(); !res.OK {
+		t.Fatalf("verify: %+v", res)
+	}
+	base := filepath.Join(dir, FileName)
+	one, _ := os.ReadFile(RotatedPath(base, 1))
+	lines := bytes.Split(bytes.TrimRight(one, "\n"), []byte("\n"))
+	n := len(lines)
+	for i := 1; i <= 4; i++ {
+		os.Remove(RotatedPath(base, i))
+	}
+	for i := 0; i < 4; i++ {
+		os.WriteFile(RotatedPath(base, 4-i), append(lines[n-4+i], '\n'), 0600)
+	}
+	if res := l.Verify(); res.OK {
+		t.Fatalf("history removed by re-splitting not detected: %+v", res)
+	}
+}
