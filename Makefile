@@ -4,7 +4,7 @@ CMD      := ./cmd/wgmanage
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS  := -ldflags "-X main.version=$(VERSION) -s -w"
 
-.PHONY: build test lint vulncheck cover e2e e2e-vm install uninstall clean
+.PHONY: build test lint vulncheck cover e2e e2e-vm install install-prebuilt release uninstall clean
 
 build:
 	mkdir -p $(BUILD_DIR)
@@ -36,6 +36,11 @@ e2e: build
 	sudo test/e2e/e2e.sh $(CURDIR)
 
 install: build
+	@$(MAKE) --no-print-directory install-prebuilt
+
+# Install an already built binary from $(BUILD_DIR) without Go
+# (used by the release archives: sudo make install-prebuilt)
+install-prebuilt:
 	# Binary
 	install -Dm755 $(BUILD_DIR)/$(BINARY) /usr/local/bin/$(BINARY)
 	# System user + group (--user-group: also on distros without USERGROUPS_ENAB)
@@ -76,7 +81,7 @@ install: build
 	@echo "  3. Edit the config:          /etc/wgmanage/config.toml (api_key and master_secret are required)"
 	@echo "  4. Start:                    systemctl enable --now wgmanage"
 	@echo "  5. wg-quick konfigurace:     wgmanage interface setup && systemctl restart wg-quick@wg0"
-	@echo "  Upgrade: viz README, sekce UPGRADING"
+	@echo "  Upgrade: see docs/guide.md, section UPGRADING"
 
 uninstall:
 	systemctl stop wgmanage 2>/dev/null || true
@@ -89,6 +94,19 @@ uninstall:
 		semodule -r wgmanage && { restorecon -R /var/lib/wgmanage 2>/dev/null || true; }; \
 	fi
 	@echo "✓ wgmanage uninstalled (data in /var/lib/wgmanage kept)"
+
+# Release archives for Linux amd64/arm64 (static, CGO off) + SHA256SUMS in $(BUILD_DIR)/release
+release:
+	rm -rf $(BUILD_DIR)/release
+	for arch in amd64 arm64; do \
+		d=$(BUILD_DIR)/release/wgmanage-$(VERSION)-linux-$$arch; \
+		mkdir -p $$d/build && \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath $(LDFLAGS) -o $$d/build/$(BINARY) $(CMD) && \
+		cp -r LICENSE README*.md docs Makefile config.example.toml peers.example.yaml wgmanage.service contrib selinux $$d/ && \
+		tar -C $(BUILD_DIR)/release -czf $(BUILD_DIR)/release/wgmanage-linux-$$arch.tar.gz wgmanage-$(VERSION)-linux-$$arch || exit 1; \
+	done
+	cd $(BUILD_DIR)/release && sha256sum *.tar.gz > SHA256SUMS
+	@echo "✓ Release: $(BUILD_DIR)/release"
 
 clean:
 	rm -rf $(BUILD_DIR)
