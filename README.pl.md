@@ -4,7 +4,9 @@
 
 Narzędzie do zarządzania WireGuard: jeden plik binarny, bez bazy danych, bez Dockera. Działa jako usługa systemd na serwerze Linux bez interfejsu graficznego.
 
-> To jest skrócona wersja dokumentacji. Pełny opis (architektura, REST API, bezpieczeństwo, aktualizacja, rozwój) znajdziesz w [README po angielsku](README.md).
+![Panel WWW wgmanage](docs/screenshot.png)
+
+> To jest skrócona wersja dokumentacji. Pełny opis (architektura, REST API, bezpieczeństwo, aktualizacja, rozwój) znajdziesz w [README po angielsku](docs/guide.md).
 
 ## Co robi
 
@@ -22,6 +24,17 @@ Narzędzie do zarządzania WireGuard: jeden plik binarny, bez bazy danych, bez D
 Klucze klienta powstają domyślnie w jego przeglądarce: serwer otrzymuje tylko klucz publiczny i nigdy nie zna klucza prywatnego.
 
 ## Instalacja
+
+**Gotowa binarka** (Linux x86_64 lub ARM64, z [Releases](https://github.com/LivingLegendcz/wgmanage/releases/latest)), bez potrzeby Go:
+
+```bash
+sudo apt install wireguard wireguard-tools make     # RHEL/Fedora: sudo dnf install wireguard-tools make
+curl -LO https://github.com/LivingLegendcz/wgmanage/releases/latest/download/wgmanage-linux-amd64.tar.gz   # ARM64: wgmanage-linux-arm64.tar.gz
+tar xzf wgmanage-linux-amd64.tar.gz && cd wgmanage-*-linux-amd64
+sudo make install-prebuilt
+```
+
+Następnie przejdź do kroku 4 (konfiguracja). **Ze źródeł:**
 
 ```bash
 # 1. Zależności (Debian/Ubuntu)
@@ -45,7 +58,7 @@ sudo wgmanage interface setup             # wg0.conf wczytuje peery z /var/lib/w
 sudo systemctl enable --now wg-quick@wg0
 ```
 
-RHEL, Fedora, Rocky, Alma (SELinux, firewalld): zobacz [pełną dokumentację](README.md#rhel-fedora-rocky-alma-selinux-firewalld).
+RHEL, Fedora, Rocky, Alma (SELinux, firewalld): zobacz [pełną dokumentację](docs/guide.md#rhel-fedora-rocky-alma-selinux-firewalld).
 
 ## Konfiguracja (najważniejsze)
 

@@ -4,7 +4,9 @@
 
 WireGuard 管理工具：单一可执行文件，无需数据库，无需 Docker。以 systemd 服务的形式运行在无图形界面的 Linux 服务器上。
 
-> 这是精简版文档。完整说明（架构、REST API、安全、升级、开发）请参阅[英文 README](README.md)。
+![wgmanage 网页管理面板](docs/screenshot.png)
+
+> 这是精简版文档。完整说明（架构、REST API、安全、升级、开发）请参阅[英文 README](docs/guide.md)。
 
 ## 功能
 
@@ -22,6 +24,17 @@ WireGuard 管理工具：单一可执行文件，无需数据库，无需 Docker
 默认情况下，客户端密钥在用户的浏览器中生成：服务器只收到公钥，永远不知道私钥。
 
 ## 安装
+
+**预编译二进制文件**（Linux x86_64 或 ARM64，来自 [Releases](https://github.com/LivingLegendcz/wgmanage/releases/latest)），无需 Go：
+
+```bash
+sudo apt install wireguard wireguard-tools make     # RHEL/Fedora: sudo dnf install wireguard-tools make
+curl -LO https://github.com/LivingLegendcz/wgmanage/releases/latest/download/wgmanage-linux-amd64.tar.gz   # ARM64: wgmanage-linux-arm64.tar.gz
+tar xzf wgmanage-linux-amd64.tar.gz && cd wgmanage-*-linux-amd64
+sudo make install-prebuilt
+```
+
+然后从第 4 步（配置）继续。**从源码构建：**
 
 ```bash
 # 1. 依赖（Debian/Ubuntu）
@@ -45,7 +58,7 @@ sudo wgmanage interface setup             # 让 wg0.conf 从 /var/lib/wgmanage/w
 sudo systemctl enable --now wg-quick@wg0
 ```
 
-RHEL、Fedora、Rocky、Alma（SELinux、firewalld）：请参阅[完整文档](README.md#rhel-fedora-rocky-alma-selinux-firewalld)。
+RHEL、Fedora、Rocky、Alma（SELinux、firewalld）：请参阅[完整文档](docs/guide.md#rhel-fedora-rocky-alma-selinux-firewalld)。
 
 ## 配置（要点）
 
