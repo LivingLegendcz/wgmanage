@@ -447,38 +447,38 @@ func (v *verifier) feed(r io.Reader, file string) bool {
 		raw := sc.Bytes()
 		var e Entry
 		if err := json.Unmarshal(raw, &e); err != nil {
-			return fail(v.seq+1, "neplatný JSON: "+err.Error())
+			return fail(v.seq+1, "invalid JSON: "+err.Error())
 		}
 		// Every line is exactly what append wrote (json.Marshal of the
 		// entry): no blank lines and no extra whitespace or fields, which
 		// could pad a file without changing the chain (see VerifyWith).
 		if canon, err := json.Marshal(e); err != nil || !bytes.Equal(canon, raw) {
-			return fail(e.Seq, "řádek není v původním tvaru (prázdný řádek, mezery navíc nebo cizí pole)")
+			return fail(e.Seq, "line is not in its original form (empty line, extra whitespace or unknown fields)")
 		}
 		if v.res.Entries == 0 && e.Seq != 1 {
 			if !v.opts.AllowAnchor {
-				return fail(e.Seq, fmt.Sprintf("log nezačíná záznamem #1, ale #%d (chybí začátek)", e.Seq))
+				return fail(e.Seq, fmt.Sprintf("log does not start with entry #1 but #%d (the beginning is missing)", e.Seq))
 			}
 			// Older entries were rotated away: this entry anchors the chain.
 			v.prev, v.seq = e.Prev, e.Seq-1
 		}
 		if e.Seq != v.seq+1 {
-			return fail(e.Seq, fmt.Sprintf("očekáváno pořadí %d, nalezeno %d (chybějící nebo přeházené záznamy)", v.seq+1, e.Seq))
+			return fail(e.Seq, fmt.Sprintf("expected sequence %d, found %d (missing or reordered entries)", v.seq+1, e.Seq))
 		}
 		if e.Prev != v.prev {
-			return fail(e.Seq, "odkaz na předchozí záznam nesouhlasí (záznam byl odstraněn nebo změněn)")
+			return fail(e.Seq, "link to the previous entry does not match (an entry was removed or changed)")
 		}
 		want, err := computeHash(v.key, e)
 		if err != nil {
 			return fail(e.Seq, err.Error())
 		}
 		if !hmac.Equal([]byte(want), []byte(e.Hash)) {
-			return fail(e.Seq, "hash nesouhlasí (záznam byl změněn nebo je použit jiný master_secret)")
+			return fail(e.Seq, "hash does not match (the entry was changed or a different master_secret is used)")
 		}
 		if v.opts.ExpectHash != "" && e.Seq == v.opts.ExpectSeq {
 			v.hashChecked = true
 			if e.Hash != v.opts.ExpectHash {
-				return fail(e.Seq, "hash záznamu nesouhlasí s očekávaným (z journalu): log byl od toho záznamu přepsán")
+				return fail(e.Seq, "entry hash does not match the expected one (from the journal): the log was rewritten from that entry on")
 			}
 		}
 		if v.res.Entries == 0 {
@@ -505,11 +505,11 @@ func (v *verifier) finish() VerifyResult {
 	if v.res.LastSeq < v.opts.ExpectSeq {
 		v.res.OK = false
 		v.res.BadSeq = v.res.LastSeq + 1
-		v.res.Error = fmt.Sprintf("konec logu chybí: poslední záznam je #%d, očekáván alespoň #%d", v.res.LastSeq, v.opts.ExpectSeq)
+		v.res.Error = fmt.Sprintf("the end of the log is missing: the last entry is #%d, expected at least #%d", v.res.LastSeq, v.opts.ExpectSeq)
 	} else if v.opts.ExpectHash != "" && !v.hashChecked {
 		v.res.OK = false
 		v.res.BadSeq = v.opts.ExpectSeq
-		v.res.Error = fmt.Sprintf("záznam #%d už v logu není (odrotován), jeho hash nejde ověřit", v.opts.ExpectSeq)
+		v.res.Error = fmt.Sprintf("entry #%d is no longer in the log (rotated out), its hash cannot be verified", v.opts.ExpectSeq)
 	}
 	return v.res
 }
@@ -570,7 +570,7 @@ func (l *Log) VerifyWith(opts VerifyOptions) VerifyResult {
 	paths, rotated := l.files()
 	if len(paths) == 0 {
 		if opts.ExpectSeq > 0 {
-			return VerifyResult{Error: fmt.Sprintf("audit log neexistuje, očekáván záznam #%d", opts.ExpectSeq)}
+			return VerifyResult{Error: fmt.Sprintf("audit log does not exist, expected entry #%d", opts.ExpectSeq)}
 		}
 		return VerifyResult{OK: true}
 	}
@@ -585,7 +585,7 @@ func (l *Log) VerifyWith(opts VerifyOptions) VerifyResult {
 				if res.OK && res.FirstSeq == 1 {
 					return res // the full history is still there
 				}
-				return VerifyResult{File: p, Error: fmt.Sprintf("odrotovaný soubor je menší než limit rotace (%d B): starší historie mohla být smazána", l.maxSize)}
+				return VerifyResult{File: p, Error: fmt.Sprintf("a rotated file is smaller than the rotation limit (%d B): older history may have been deleted", l.maxSize)}
 			}
 		}
 	}

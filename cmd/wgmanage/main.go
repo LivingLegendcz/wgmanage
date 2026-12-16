@@ -20,6 +20,7 @@ import (
 	"github.com/LivingLegendcz/wgmanage/internal/api"
 	"github.com/LivingLegendcz/wgmanage/internal/audit"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/notify"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
@@ -38,7 +39,7 @@ func main() {
 		Short:        "WireGuard management tool",
 		SilenceUsage: true,
 	}
-	root.PersistentFlags().StringVarP(&cfgPath, "config", "c", "/etc/wgmanage/config.toml", "Cesta ke konfiguračnímu souboru")
+	root.PersistentFlags().StringVarP(&cfgPath, "config", "c", "/etc/wgmanage/config.toml", "Path to the configuration file")
 	root.AddCommand(serveCmd(), peerCmd(), tokenCmd(), qrCmd(), sendCmd(), backupCmd(), apikeyCmd(), importCmd(), interfaceCmd(), tlsCmd(), auditCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
@@ -65,6 +66,9 @@ func loadDeps() (*deps, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	if l, ok := i18n.Parse(cfg.Server.Language); ok {
+		i18n.SetDefault(l)
+	}
 	if err := os.MkdirAll(cfg.Server.DataDir, 0750); err != nil {
 		return nil, err
 	}
@@ -72,9 +76,9 @@ func loadDeps() (*deps, error) {
 	// data directory (see store.AtomicWriteBytes). Also repair files that an
 	// older version left owned by root, which the service could not read.
 	if fixed, err := store.FixOwnership(cfg.Server.DataDir); err != nil {
-		fmt.Fprintf(os.Stderr, "⚠ oprava vlastníka souborů v %s: %v\n", cfg.Server.DataDir, err)
+		fmt.Fprintf(os.Stderr, "⚠ fixing file ownership in %s: %v\n", cfg.Server.DataDir, err)
 	} else if len(fixed) > 0 {
-		fmt.Fprintf(os.Stderr, "ℹ vlastník opraven na vlastníka %s: %s\n", cfg.Server.DataDir, strings.Join(fixed, ", "))
+		fmt.Fprintf(os.Stderr, "ℹ ownership changed to the owner of %s: %s\n", cfg.Server.DataDir, strings.Join(fixed, ", "))
 	}
 	d := &deps{
 		cfg:      cfg,
@@ -115,16 +119,16 @@ func claimBaseURL(cfg *config.Config) string {
 // requireActive refuses to issue links for disabled or expired peers.
 func requireActive(p *model.Peer) error {
 	if !p.Active(time.Now()) {
-		return fmt.Errorf("peer %s je vypnutý nebo mu vypršela platnost", p.ID)
+		return fmt.Errorf("peer %s is disabled or expired", p.ID)
 	}
 	return nil
 }
 
 func revokePeerTokens(d *deps, peerID string) {
 	if n, err := d.tokens.RevokeForPeer(peerID); err != nil {
-		fmt.Fprintf(os.Stderr, "⚠ zneplatnění odkazů: %v\n", err)
+		fmt.Fprintf(os.Stderr, "⚠ revoking links: %v\n", err)
 	} else if n > 0 {
-		fmt.Printf("  Zneplatněno jednorázových odkazů: %d\n", n)
+		fmt.Printf("  One-time links revoked: %d\n", n)
 	}
 }
 
@@ -325,11 +329,11 @@ func serveCmd() *cobra.Command {
 // ── peer ──────────────────────────────────────────────────────────────────
 
 func peerCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "peer", Short: "Správa peerů"}
+	cmd := &cobra.Command{Use: "peer", Short: "Manage peers"}
 
 	listCmd := &cobra.Command{
 		Use:   "list",
-		Short: "Vypsat všechny peery",
+		Short: "List all peers",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			iface, _ := cmd.Flags().GetString("interface")
 			d, err := loadDeps()
@@ -377,10 +381,10 @@ func peerCmd() *cobra.Command {
 							lastSeen = t.Local().Format("02.01 15:04")
 						}
 						if status != "online" && wg.Idle(p, act, d.cfg.WG.IdleAfter(), now) {
-							status = "nečinný"
+							status = "idle"
 						}
 						if p.Expired(now) {
-							status = "expirovaný"
+							status = "expired"
 						}
 						if _, ok := conflicts[p.ID]; ok {
 							status = "konflikt IP"
@@ -388,7 +392,7 @@ func peerCmd() *cobra.Command {
 					}
 					fmt.Printf("%-24s %-18s %-12s %s\n", p.Name, p.AllowedIPs, status, lastSeen)
 					if c, ok := conflicts[p.ID]; ok {
-						fmt.Printf("  ⚠ %s — peer není ve WireGuardu nastavený\n", c.Error())
+						fmt.Printf("  ⚠ %s: the peer is not configured in WireGuard\n", c.Error())
 					}
 				}
 			}
@@ -399,13 +403,13 @@ func peerCmd() *cobra.Command {
 
 	addCmd := &cobra.Command{
 		Use:   "add",
-		Short: "Přidat nového peera",
+		Short: "Add a new peer",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, _ := cmd.Flags().GetString("name")
 			iface, _ := cmd.Flags().GetString("interface")
 			notes, _ := cmd.Flags().GetString("notes")
 			if name == "" || iface == "" {
-				return fmt.Errorf("--name a --interface jsou povinné")
+				return fmt.Errorf("--name and --interface are required")
 			}
 
 			if err := validate.PeerName(name); err != nil {
@@ -446,9 +450,9 @@ func peerCmd() *cobra.Command {
 				}
 				switch err := d.recon.CheckClientKey(iface, pub); {
 				case errors.Is(err, wg.ErrKernelStateUnknown):
-					return fmt.Errorf("rozhraní %s neběží a jeho ručně nastavené peery zatím nejsou známé; zkus to, až poběží", iface)
+					return fmt.Errorf("interface %s is not running and its manually configured peers are not known yet; try again once it runs", iface)
 				case err != nil:
-					return fmt.Errorf("veřejný klíč patří ručně nastavenému peeru na %s (wg0.conf), wgmanage ho nepřevezme", iface)
+					return fmt.Errorf("the public key belongs to a manually configured peer on %s (wg0.conf); wgmanage will not take it over", iface)
 				}
 				kp.PublicKey, kp.PrivateKey, keyOrigin = pub, "", model.KeyOriginClient
 			}
@@ -473,28 +477,28 @@ func peerCmd() *cobra.Command {
 			}
 			// SyncConf first: it records the key as managed before it reaches the kernel.
 			if err := d.recon.SyncConf(iface); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ Zápis %s selhal: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
+				fmt.Fprintf(os.Stderr, "⚠ Writing %s failed: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
 			// Only a managed key goes to the kernel directly: when SyncConf
 			// could not read the kernel, the reconcile that reads it adds the peer.
 			if !d.recon.IsManaged(iface, peer.PublicKey) {
-				fmt.Fprintf(os.Stderr, "⚠ Peer uložen, ale rozhraní neběží. Do kernelu se přidá při příštím reconcile.\n")
+				fmt.Fprintf(os.Stderr, "⚠ Peer saved, but the interface is not running. It is added to the kernel on the next reconcile.\n")
 			} else if err := d.mgr.AddPeer(iface, wg.PeerConfigFor(&peer, &model.Secret{PresharedKey: kp.PresharedKey})); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ Peer uložen, ale do kernelu se nepřidal (je wg-quick spuštěn?): %v\n  Projeví se při příštím reconcile.\n", err)
+				fmt.Fprintf(os.Stderr, "⚠ Peer saved, but not added to the kernel (is wg-quick running?): %v\n  It takes effect on the next reconcile.\n", err)
 			}
 			d.audit("peer.create", iface, peer.ID, peer.Name, map[string]any{"allowed_ips": peer.AllowedIPs, "public_key": peer.PublicKey})
-			fmt.Printf("✓ Peer přidán\n  ID:         %s\n  Jméno:      %s\n  IP:         %s\n  Public key: %s\n  Směrování:  %s\n",
+			fmt.Printf("✓ Peer added\n  ID:         %s\n  Name:       %s\n  IP:         %s\n  Public key: %s\n  Routing:    %s\n",
 				peer.ID, peer.Name, peer.AllowedIPs, peer.PublicKey, pf.Interfaces[iface].EffectiveRouteMode(&peer).Info().Label)
 			if keyOrigin == model.KeyOriginClient {
-				fmt.Printf("  Privátní klíč zná jen zařízení. Šablonu konfigurace (doplní se do ní vlastní\n  privátní klíč) vypíše: wgmanage peer template --peer %s -i %s\n", peer.ID, iface)
+				fmt.Printf("  Only the device knows the private key. Print a config template (the device\n  fills in its own private key) with: wgmanage peer template --peer %s -i %s\n", peer.ID, iface)
 			}
 			return nil
 		},
 	}
-	addCmd.Flags().StringP("name", "n", "", "Jméno peera (povinné)")
+	addCmd.Flags().StringP("name", "n", "", "Peer name (required)")
 	addCmd.Flags().StringP("interface", "i", "wg0", "WireGuard interface")
-	addCmd.Flags().String("notes", "", "Poznámka")
-	addCmd.Flags().String("public-key", "", "Veřejný klíč, který si zařízení vygenerovalo samo (server pak nezná privátní klíč)")
+	addCmd.Flags().String("notes", "", "Notes")
+	addCmd.Flags().String("public-key", "", "Public key the device generated itself (the server then never knows the private key)")
 	addRouteFlags(addCmd)
 
 	disableCmd := peerToggleCmd("disable", false)
@@ -507,8 +511,8 @@ func peerCmd() *cobra.Command {
 
 // addRouteFlags adds --route-mode and --routes to a peer command.
 func addRouteFlags(c *cobra.Command) {
-	c.Flags().String("route-mode", "", "Co klient posílá do VPN: full, full_nokill, full_lan, split, custom (prázdné = výchozí interface). Vysvětlení: wgmanage peer route-modes")
-	c.Flags().String("routes", "", "Sítě (CIDR, oddělené čárkou) navíc pro split/full_lan, nebo celý výčet pro custom")
+	c.Flags().String("route-mode", "", "What the client sends into the VPN: full, full_nokill, full_lan, split, custom (empty = interface default). Explained by: wgmanage peer route-modes")
+	c.Flags().String("routes", "", "Extra networks (CIDR, comma separated) for split/full_lan, or the full list for custom")
 }
 
 // cliRoutes validates a route mode and routes from the command line.
@@ -521,7 +525,7 @@ func cliRoutes(mode, routes string) (string, error) {
 		return "", fmt.Errorf("--routes: %w", err)
 	}
 	if model.RouteMode(mode) == model.RouteCustom && norm == "" {
-		return "", fmt.Errorf("--route-mode custom potřebuje alespoň jednu síť v --routes")
+		return "", fmt.Errorf("--route-mode custom needs at least one network in --routes")
 	}
 	return norm, nil
 }
@@ -529,12 +533,12 @@ func cliRoutes(mode, routes string) (string, error) {
 func routeModesCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "route-modes",
-		Short: "Vypsat režimy směrování klientského configu a jak se chovají",
+		Short: "List the client config route modes and how they behave",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, i := range model.AllRouteModeInfo() {
 				def := ""
 				if i.Mode == model.DefaultRouteMode {
-					def = " (výchozí)"
+					def = " (default)"
 				}
 				fmt.Printf("%s%s: %s\n  %s\n", i.Mode, def, i.Label, i.Summary)
 				for _, d := range i.Details {
@@ -550,12 +554,12 @@ func routeModesCmd() *cobra.Command {
 func peerToggleCmd(name string, enable bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   name,
-		Short: map[bool]string{true: "Povolit peera", false: "Zakázat peera"}[enable],
+		Short: map[bool]string{true: "Enable a peer", false: "Disable a peer"}[enable],
 		RunE: func(cmd *cobra.Command, args []string) error {
 			peerID, _ := cmd.Flags().GetString("peer")
 			iface, _ := cmd.Flags().GetString("interface")
 			if peerID == "" || iface == "" {
-				return fmt.Errorf("--peer a --interface jsou povinné")
+				return fmt.Errorf("--peer and --interface are required")
 			}
 			d, err := loadDeps()
 			if err != nil {
@@ -572,7 +576,7 @@ func peerToggleCmd(name string, enable bool) *cobra.Command {
 			}
 			if err := d.peers.UpdatePeer(iface, peerID, func(p *model.Peer) error {
 				if enable && p.Expired(time.Now()) {
-					return fmt.Errorf("peerovi vypršela platnost (%s) — nejdřív ji změň nebo zruš v UI/API", p.ExpiresAt.Local().Format("02.01.2006 15:04"))
+					return fmt.Errorf("the peer expired (%s); change or remove the expiry in the UI/API first", p.ExpiresAt.Local().Format("02.01.2006 15:04"))
 				}
 				if enable && !p.Enabled {
 					if c := ifaceData.ConflictFor(*p, time.Now()); c != nil {
@@ -591,7 +595,7 @@ func peerToggleCmd(name string, enable bool) *cobra.Command {
 				fmt.Fprintf(os.Stderr, "⚠ reconcile: %v\n", err)
 			}
 			d.audit("peer."+name, iface, peerID, "", nil)
-			fmt.Printf("✓ Peer %s %s\n", peerID, map[bool]string{true: "povolen", false: "zakázán"}[enable])
+			fmt.Printf("✓ Peer %s %s\n", peerID, map[bool]string{true: "enabled", false: "disabled"}[enable])
 			return nil
 		},
 	}
@@ -605,12 +609,12 @@ func peerToggleCmd(name string, enable bool) *cobra.Command {
 func peerTemplateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "template",
-		Short: "Vypsat šablonu konfigurace pro peera s vlastním klíčem (bez privátního klíče)",
+		Short: "Print a config template for a peer with its own key (without the private key)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			peerID, _ := cmd.Flags().GetString("peer")
 			iface, _ := cmd.Flags().GetString("interface")
 			if peerID == "" || iface == "" {
-				return fmt.Errorf("--peer a --interface jsou povinné")
+				return fmt.Errorf("--peer and --interface are required")
 			}
 			d, err := loadDeps()
 			if err != nil {
@@ -627,7 +631,7 @@ func peerTemplateCmd() *cobra.Command {
 			}
 			conf, peer, err := wg.ClientConfigTemplate(ifaceData, peerID, d.secrets, d.mgr)
 			if errors.Is(err, wg.ErrNotClientKey) {
-				return fmt.Errorf("šablona je jen pro peery s vlastním klíčem (peer add --public-key); jinak použij qr nebo token create")
+				return fmt.Errorf("a template is only for peers with their own key (peer add --public-key); otherwise use qr or token create")
 			}
 			if err != nil {
 				return err
@@ -645,12 +649,12 @@ func peerTemplateCmd() *cobra.Command {
 func peerDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete",
-		Short: "Smazat peera (nevratná operace)",
+		Short: "Delete a peer (cannot be undone)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			peerID, _ := cmd.Flags().GetString("peer")
 			iface, _ := cmd.Flags().GetString("interface")
 			if peerID == "" || iface == "" {
-				return fmt.Errorf("--peer a --interface jsou povinné")
+				return fmt.Errorf("--peer and --interface are required")
 			}
 			d, err := loadDeps()
 			if err != nil {
@@ -673,20 +677,20 @@ func peerDeleteCmd() *cobra.Command {
 				return err
 			}
 			if err := d.secrets.Delete(peerID); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ smazání klíče: %v\n", err)
+				fmt.Fprintf(os.Stderr, "⚠ deleting the key: %v\n", err)
 			}
 			revokePeerTokens(d, peerID)
 			// Only a managed key: never a hand-configured peer whose key this peer shares.
 			if d.recon.IsManaged(iface, peer.PublicKey) {
 				if err := d.mgr.RemovePeer(iface, peer.PublicKey); err != nil {
-					fmt.Fprintf(os.Stderr, "⚠ odebrání z kernelu: %v\n", err)
+					fmt.Fprintf(os.Stderr, "⚠ removing from the kernel: %v\n", err)
 				}
 			}
 			if err := d.recon.SyncConf(iface); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ zápis %s: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
+				fmt.Fprintf(os.Stderr, "⚠ writing %s: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
 			d.audit("peer.delete", iface, peerID, peer.Name, nil)
-			fmt.Printf("✓ Peer %s smazán\n", peerID)
+			fmt.Printf("✓ Peer %s deleted\n", peerID)
 			return nil
 		},
 	}
@@ -698,14 +702,14 @@ func peerDeleteCmd() *cobra.Command {
 func peerPatchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "patch",
-		Short: "Upravit jméno, poznámku nebo směrování peera",
+		Short: "Change a peer's name, notes or routing",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			peerID, _ := cmd.Flags().GetString("peer")
 			iface, _ := cmd.Flags().GetString("interface")
 			name, _ := cmd.Flags().GetString("name")
 			notes, _ := cmd.Flags().GetString("notes")
 			if peerID == "" || iface == "" {
-				return fmt.Errorf("--peer a --interface jsou povinné")
+				return fmt.Errorf("--peer and --interface are required")
 			}
 			if name != "" {
 				if err := validate.PeerName(name); err != nil {
@@ -740,7 +744,7 @@ func peerPatchCmd() *cobra.Command {
 					p.Routes = routes
 				}
 				if model.RouteMode(p.RouteMode) == model.RouteCustom && p.Routes == "" {
-					return fmt.Errorf("--route-mode custom potřebuje alespoň jednu síť v --routes")
+					return fmt.Errorf("--route-mode custom needs at least one network in --routes")
 				}
 				fmt.Printf("✓ Peer %s upraven: name=%q notes=%q route_mode=%q routes=%q\n", peerID, p.Name, p.Notes, p.RouteMode, p.Routes)
 				return nil
@@ -763,15 +767,15 @@ func peerPatchCmd() *cobra.Command {
 			d.audit("peer.update", iface, peerID, "", details)
 			// The peer name appears as a comment in the peers file.
 			if err := d.recon.SyncConf(iface); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠ zápis %s: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
+				fmt.Fprintf(os.Stderr, "⚠ writing %s: %v\n", wg.PeersFilePath(d.cfg.Server.DataDir, iface), err)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringP("peer", "p", "", "Peer ID")
 	cmd.Flags().StringP("interface", "i", "wg0", "Interface")
-	cmd.Flags().String("name", "", "Nové jméno peera")
-	cmd.Flags().String("notes", "", "Nová poznámka")
+	cmd.Flags().String("name", "", "New peer name")
+	cmd.Flags().String("notes", "", "New notes")
 	addRouteFlags(cmd)
 	return cmd
 }
@@ -779,15 +783,15 @@ func peerPatchCmd() *cobra.Command {
 // ── token ─────────────────────────────────────────────────────────────────
 
 func tokenCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "token", Short: "Správa tokenů"}
+	cmd := &cobra.Command{Use: "token", Short: "Manage claim links"}
 	createCmd := &cobra.Command{
 		Use:   "create",
-		Short: "Vytvořit odkaz ke stažení konfigurace",
+		Short: "Create a one-time link to download the config",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			peerID, _ := cmd.Flags().GetString("peer")
 			ttlHours, _ := cmd.Flags().GetInt("ttl")
 			if peerID == "" {
-				return fmt.Errorf("--peer je povinné")
+				return fmt.Errorf("--peer is required")
 			}
 			d, err := loadDeps()
 			if err != nil {
@@ -808,7 +812,7 @@ func tokenCmd() *cobra.Command {
 			}
 			base := claimBaseURL(cfg)
 			if base == "" {
-				return fmt.Errorf("pro odkaz je potřeba nastavit server.domain nebo server.public_ip")
+				return fmt.Errorf("a link needs server.domain or server.public_ip to be set")
 			}
 			ttl := cfg.WG.TokenTTL()
 			if cmd.Flags().Changed("ttl") {
@@ -824,7 +828,7 @@ func tokenCmd() *cobra.Command {
 		},
 	}
 	createCmd.Flags().StringP("peer", "p", "", "Peer ID")
-	createCmd.Flags().Int("ttl", 24, "Platnost v hodinách (výchozí: wireguard.default_token_ttl)")
+	createCmd.Flags().Int("ttl", 24, "Validity in hours (default: wireguard.default_token_ttl)")
 	cmd.AddCommand(createCmd)
 	return cmd
 }
@@ -834,12 +838,12 @@ func tokenCmd() *cobra.Command {
 func qrCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "qr",
-		Short: "Zobrazit QR kód v terminálu",
+		Short: "Show the QR code in the terminal",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			peerID, _ := cmd.Flags().GetString("peer")
 			iface, _ := cmd.Flags().GetString("interface")
 			if peerID == "" || iface == "" {
-				return fmt.Errorf("--peer a --interface jsou povinné")
+				return fmt.Errorf("--peer and --interface are required")
 			}
 			d, err := loadDeps()
 			if err != nil {
@@ -862,7 +866,7 @@ func qrCmd() *cobra.Command {
 // ── send ──────────────────────────────────────────────────────────────────
 
 func sendCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "send", Short: "Odeslat konfiguraci uživateli"}
+	cmd := &cobra.Command{Use: "send", Short: "Send the config to a user"}
 
 	emlCmd := &cobra.Command{
 		Use:   "email",
@@ -872,11 +876,11 @@ func sendCmd() *cobra.Command {
 			iface, _ := cmd.Flags().GetString("interface")
 			to, _ := cmd.Flags().GetString("to")
 			if peerID == "" || to == "" {
-				return fmt.Errorf("--peer a --to jsou povinné")
+				return fmt.Errorf("--peer and --to are required")
 			}
 			addr, err := mail.ParseAddress(to)
 			if err != nil {
-				return fmt.Errorf("neplatná e-mailová adresa: %w", err)
+				return fmt.Errorf("invalid e-mail address: %w", err)
 			}
 			d, err := loadDeps()
 			if err != nil {
@@ -885,7 +889,7 @@ func sendCmd() *cobra.Command {
 			defer d.mgr.Close()
 			cfg := d.cfg
 			if cfg.SMTP.Host == "" {
-				return fmt.Errorf("SMTP není nakonfigurováno ([smtp] v config.toml)")
+				return fmt.Errorf("SMTP is not configured ([smtp] in config.toml)")
 			}
 			conf, peerName, err := clientConf(d, iface, peerID)
 			if err != nil {
@@ -893,7 +897,7 @@ func sendCmd() *cobra.Command {
 			}
 			base := claimBaseURL(cfg)
 			if base == "" {
-				return fmt.Errorf("pro odkaz je potřeba nastavit server.domain nebo server.public_ip")
+				return fmt.Errorf("a link needs server.domain or server.public_ip to be set")
 			}
 			tok, t, err := d.tokens.Issue(peerID, cfg.Server.MasterSecret, cfg.WG.TokenTTL())
 			if err != nil {
@@ -913,13 +917,13 @@ func sendCmd() *cobra.Command {
 				return err
 			}
 			d.audit("peer.send_email", iface, peerID, peerName, map[string]any{"to": to, "token_id": t.ID})
-			fmt.Printf("✓ Email odeslán na %s\n", to)
+			fmt.Printf("✓ E-mail sent to %s\n", to)
 			return nil
 		},
 	}
 	emlCmd.Flags().StringP("peer", "p", "", "Peer ID")
 	emlCmd.Flags().StringP("interface", "i", "wg0", "Interface")
-	emlCmd.Flags().String("to", "", "Email příjemce")
+	emlCmd.Flags().String("to", "", "Recipient e-mail")
 
 	cmd.AddCommand(emlCmd)
 	return cmd
@@ -950,7 +954,7 @@ func clientConf(d *deps, iface, peerID string) (string, string, error) {
 func backupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "backup",
-		Short: "Záloha konfigurace do ZIP",
+		Short: "Back up the configuration to a ZIP",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out, _ := cmd.Flags().GetString("out")
 			cfg, err := config.Load(cfgPath)
@@ -963,30 +967,30 @@ func backupCmd() *cobra.Command {
 			if err := store.WriteBackupFile(out, cfg.Server.DataDir); err != nil {
 				return err
 			}
-			fmt.Printf("✓ Záloha: %s (bez tokens.yaml, práva 0600)\n", out)
+			fmt.Printf("✓ Backup: %s (without tokens.yaml, mode 0600)\n", out)
 			return nil
 		},
 	}
-	cmd.Flags().StringP("out", "o", "", "Výstupní soubor")
+	cmd.Flags().StringP("out", "o", "", "Output file")
 	return cmd
 }
 
 // ── apikey ────────────────────────────────────────────────────────────────
 
 func apikeyCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "apikey", Short: "Generování API klíčů a master secret"}
+	cmd := &cobra.Command{Use: "apikey", Short: "Generate API keys and the master secret"}
 	cmd.AddCommand(
 		&cobra.Command{
 			Use:   "generate",
-			Short: "Nový API klíč",
+			Short: "New API key",
 			Run: func(cmd *cobra.Command, args []string) {
 				key := config.GenerateSecret()
-				fmt.Printf("API klíč: %s\n\n[auth]\napi_key = \"%s\"\n", key, key)
+				fmt.Printf("API key: %s\n\n[auth]\napi_key = \"%s\"\n", key, key)
 			},
 		},
 		&cobra.Command{
 			Use:   "generate-secret",
-			Short: "Nový master_secret pro šifrování klíčů",
+			Short: "New master_secret for encrypting keys",
 			Run: func(cmd *cobra.Command, args []string) {
 				s := config.GenerateSecret()
 				fmt.Printf("Master secret: %s\n\n[server]\nmaster_secret = \"%s\"\n", s, s)
@@ -1048,12 +1052,12 @@ func parseLogLevel(s string) slog.Level {
 func importCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import",
-		Short: "Importovat existující WireGuard peery z běžícího kernelu",
-		Long: `Načte aktuální stav WireGuard z kernelu a importuje peery do peers.yaml.
+		Short: "Import existing WireGuard peers from the running kernel",
+		Long: `Reads the current WireGuard state from the kernel and imports the peers into peers.yaml.
 
-Bezpečné spustit na živém serveru — existující peery jsou přeskočeni, nic se nesmaže.
-Server privátní klíč je uložen šifrovaně do peers-secrets.yaml.
-Klientské privátní klíče NEJSOU dostupné — importovaní peeři jsou označeni poznámkou.`,
+Safe to run on a live server: existing peers are skipped, nothing is deleted.
+The server private key is stored encrypted in peers-secrets.yaml.
+Client private keys are NOT available: imported peers are marked with a note.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			endpoint, _ := cmd.Flags().GetString("endpoint")
 			d, err := loadDeps()
@@ -1068,28 +1072,28 @@ Klientské privátní klíče NEJSOU dostupné — importovaní peeři jsou ozna
 			}
 			for _, res := range results {
 				fmt.Printf("\nInterface: %s\n", res.Interface)
-				fmt.Printf("  Importováno peerů: %d\n", len(res.Imported))
-				fmt.Printf("  Přeskočeno (již spravováno): %d\n", res.SkippedPeers)
+				fmt.Printf("  Peers imported: %d\n", len(res.Imported))
+				fmt.Printf("  Skipped (already managed): %d\n", res.SkippedPeers)
 				for _, p := range res.Imported {
-					keyStatus := "⚠ bez privátního klíče"
+					keyStatus := "⚠ without private key"
 					if sec, err := d.secrets.Get(p.ID); err == nil && sec.PrivateKey != "" {
-						keyStatus = "✓ s privátním klíčem"
+						keyStatus = "✓ with private key"
 					}
 					fmt.Printf("  → %-18s %-30s %s\n", p.AllowedIPs, p.Name, keyStatus)
 					fmt.Printf("     ID: %s\n", p.ID)
-					fmt.Printf("     Přejmenuj: wgmanage peer patch --peer %s --interface %s --name <jmeno>\n", p.ID, res.Interface)
+					fmt.Printf("     Rename: wgmanage peer patch --peer %s --interface %s --name <name>\n", p.ID, res.Interface)
 				}
 			}
 			if len(results) > 0 {
-				fmt.Printf("\n⚠ Klientské .conf soubory v %s (a clients/) obsahují privátní klíče v čitelné podobě.\n  Po ověření importu je smaž, klíče jsou teď uložené šifrovaně.\n", d.cfg.WG.ConfigDir)
+				fmt.Printf("\n⚠ The client .conf files in %s (and clients/) contain private keys in plain text.\n  Delete them once you have checked the import; the keys are now stored encrypted.\n", d.cfg.WG.ConfigDir)
 			}
 			if len(results) == 0 {
-				fmt.Println("Žádné WireGuard interfacy nenalezeny nebo vše již importováno.")
+				fmt.Println("No WireGuard interfaces found, or everything is already imported.")
 			}
 			return nil
 		},
 	}
-	cmd.Flags().String("endpoint", "", "Veřejná adresa serveru (vpn.example.com nebo vpn.example.com:51820); port se bere z ListenPort každého interfacu, explicitní port platí jen při jediném interfacu")
+	cmd.Flags().String("endpoint", "", "Public address of the server (vpn.example.com or vpn.example.com:51820); the port comes from each interface's ListenPort, an explicit port applies only with a single interface")
 	return cmd
 }
 
@@ -1157,26 +1161,26 @@ func fixPlaceholderEndpoints(peers *store.PeerStore, publicHost string) {
 // ── interface setup (root) ─────────────────────────────────────────────────
 
 func interfaceCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "interface", Short: "Správa WireGuard interfaců"}
+	cmd := &cobra.Command{Use: "interface", Short: "Manage WireGuard interfaces"}
 	setup := &cobra.Command{
 		Use:   "setup",
-		Short: "Vytvořit nebo převést /etc/wireguard/<iface>.conf (spouští root)",
-		Long: `Připraví konfiguraci wg-quick tak, aby načítala peery spravované wgmanage
-ze souboru <data_dir>/<iface>.peers (PostUp = wg addconf %i …).
+		Short: "Create or convert /etc/wireguard/<iface>.conf (run as root)",
+		Long: `Prepares the wg-quick config so that it loads the peers managed by wgmanage
+from the file <data_dir>/<iface>.peers (PostUp = wg addconf %i …).
 
-Služba wgmanage pak do /etc/wireguard vůbec nezapisuje: soubor, který root
-spouští, vlastní jen root. Spouštěj jako root, po instalaci, upgradu a po
-vytvoření nového interfacu přes API.
+The wgmanage service then never writes to /etc/wireguard: the file that root
+executes is owned by root only. Run as root after installing, after upgrading
+and after creating a new interface through the API.
 
-- Konfigurace neexistuje: vytvoří [Interface] se serverovým klíčem
-  a volitelným NAT (wireguard.nat_interface).
-- Konfigurace existuje: [Interface] zůstane beze změny, přidá se řádek
-  s wg addconf, sekce [Peer] spravované wgmanage se přesunou do peer souboru,
-  ručně přidaní peeři (site-to-site) zůstanou. Původní soubor se zálohuje.`,
+- The config does not exist: creates [Interface] with the server key
+  and optional NAT (wireguard.nat_interface).
+- The config exists: [Interface] stays unchanged, a wg addconf line is added,
+  the [Peer] sections managed by wgmanage move to the peer file, manually
+  added peers (site-to-site) stay. The original file is backed up.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			only, _ := cmd.Flags().GetString("interface")
 			if os.Geteuid() != 0 {
-				return fmt.Errorf("interface setup zapisuje do %s, spusť ho jako root (sudo)", "/etc/wireguard")
+				return fmt.Errorf("interface setup writes to %s, run it as root (sudo)", "/etc/wireguard")
 			}
 			d, err := loadDeps()
 			if err != nil {
@@ -1206,26 +1210,26 @@ vytvoření nového interfacu přes API.
 				}
 				switch {
 				case res.Created:
-					fmt.Printf("✓ %s vytvořen\n", res.Path)
+					fmt.Printf("✓ %s created\n", res.Path)
 				case res.Changed:
-					fmt.Printf("✓ %s převeden (záloha: %s)\n", res.Path, res.Backup)
-					fmt.Printf("  Peerů přesunuto do %s: %d, ručních [Peer] ponecháno: %d\n", res.PeersFilePath, res.RemovedPeers, res.ManualPeers)
-					fmt.Println("  Zkontroluj zbylé PostUp/PostDown v [Interface] — spouští je root.")
+					fmt.Printf("✓ %s converted (backup: %s)\n", res.Path, res.Backup)
+					fmt.Printf("  Peers moved to %s: %d, manual [Peer] sections kept: %d\n", res.PeersFilePath, res.RemovedPeers, res.ManualPeers)
+					fmt.Println("  Check the remaining PostUp/PostDown in [Interface]: root runs them.")
 				default:
-					fmt.Printf("✓ %s už je nastavený\n", res.Path)
+					fmt.Printf("✓ %s is already set up\n", res.Path)
 				}
 			}
 			if err := os.Chmod(d.cfg.WG.ConfigDir, 0700); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ chmod %s: %v\n", d.cfg.WG.ConfigDir, err)
 			}
 			if failed {
-				return fmt.Errorf("některé interfacy se nepodařilo nastavit")
+				return fmt.Errorf("some interfaces could not be set up")
 			}
-			fmt.Println("\nPro načtení změn: systemctl restart wg-quick@<iface> (nebo wg addconf <iface> <peer soubor>)")
+			fmt.Println("\nTo load the changes: systemctl restart wg-quick@<iface> (or wg addconf <iface> <peer file>)")
 			return nil
 		},
 	}
-	setup.Flags().StringP("interface", "i", "", "Jen tento interface (výchozí: všechny z peers.yaml)")
+	setup.Flags().StringP("interface", "i", "", "Only this interface (default: all from peers.yaml)")
 	cmd.AddCommand(setup)
 	return cmd
 }
@@ -1233,10 +1237,10 @@ vytvoření nového interfacu přes API.
 // ── tls ───────────────────────────────────────────────────────────────────
 
 func tlsCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "tls", Short: "TLS certifikát"}
+	cmd := &cobra.Command{Use: "tls", Short: "TLS certificate"}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "fingerprint",
-		Short: "Vypsat SHA-256 otisk self-signed certifikátu (pro ověření v prohlížeči)",
+		Short: "Print the SHA-256 fingerprint of the self-signed certificate (to check it in the browser)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
@@ -1244,7 +1248,7 @@ func tlsCmd() *cobra.Command {
 			}
 			fp, err := appTLS.CertFingerprint(filepath.Join(cfg.Server.DataDir, "certs"))
 			if err != nil {
-				return fmt.Errorf("self-signed certifikát nenalezen (vytvoří ho až běžící server bez domény): %w", err)
+				return fmt.Errorf("self-signed certificate not found (the running server creates it when no domain is set): %w", err)
 			}
 			fmt.Printf("SHA-256: %s\n", fp)
 			return nil

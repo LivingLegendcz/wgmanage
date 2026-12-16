@@ -52,8 +52,18 @@ func TestClaimErrorPage(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusGone || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") ||
-		!strings.Contains(string(body), "Odkaz už neplatí") {
+		!strings.Contains(string(body), "This link is no longer valid") || !strings.Contains(string(body), `<html lang="en">`) {
 		t.Fatalf("GET used link: %d %q %s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	// ?lang= (the language switcher on the page) picks another language.
+	resp, err = http.Get(e.ts.URL + u.Path + "?lang=cs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusGone || !strings.Contains(string(body), "Odkaz už neplatí") || !strings.Contains(string(body), `<html lang="cs">`) {
+		t.Fatalf("GET used link in Czech: %d %s", resp.StatusCode, body)
 	}
 	if strings.Contains(string(body), "<script") || strings.Contains(string(body), "style=") {
 		t.Fatal("error page must not contain inline script/style")

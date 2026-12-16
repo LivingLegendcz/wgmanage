@@ -103,19 +103,25 @@
     el.classList.remove('hidden');
   }
 
+  // Translated texts come from the page (data-t-* on the button), in the
+  // language the server rendered it in.
+  let msgs = {};
+  const t = k => msgs['t' + k[0].toUpperCase() + k.slice(1)] || k;
+
   async function claim(btn) {
+    const label = btn.textContent;
     btn.disabled = true;
-    btn.textContent = 'Generuji klíče…';
+    btn.textContent = t('generating');
     $('claim-error').classList.add('hidden');
     let kp;
     try {
       kp = await generateKeyPair();
     } catch (e) {
-      showError('Prohlížeč nedokázal vygenerovat klíče: ' + e.message);
-      btn.disabled = false; btn.textContent = 'Vytvořit konfiguraci';
+      showError(t('keygenFailed') + e.message);
+      btn.disabled = false; btn.textContent = label;
       return;
     }
-    btn.textContent = 'Odesílám veřejný klíč…';
+    btn.textContent = t('sending');
     let r, data;
     try {
       r = await fetch(btn.dataset.endpoint, {
@@ -127,17 +133,17 @@
       });
       data = await r.json().catch(() => ({}));
     } catch (e) {
-      showError('Síťová chyba, zkuste to znovu.');
-      btn.disabled = false; btn.textContent = 'Vytvořit konfiguraci';
+      showError(t('network'));
+      btn.disabled = false; btn.textContent = label;
       return;
     }
     if (!r.ok) {
-      showError(data.error || ('Chyba ' + r.status));
+      showError(data.error || (t('error') + r.status));
       // These are rejected before the link is used up, so a retry is fine.
       if ([400, 409, 429, 503].includes(r.status)) {
-        btn.disabled = false; btn.textContent = 'Zkusit znovu';
+        btn.disabled = false; btn.textContent = t('retry');
       } else {
-        btn.textContent = 'Nelze pokračovat';
+        btn.textContent = t('cannotContinue');
       }
       return;
     }
@@ -168,8 +174,9 @@
   document.addEventListener('DOMContentLoaded', () => {
     const btn = $('client-claim-btn');
     if (!btn) return;
+    msgs = btn.dataset;
     if (!window.crypto || !crypto.getRandomValues || typeof BigInt !== 'function') {
-      showError('Tento prohlížeč neumí bezpečně vygenerovat klíče. Použijte aktuální prohlížeč.');
+      showError(t('unsupported'));
       return;
     }
     $('claim-js').classList.remove('hidden');

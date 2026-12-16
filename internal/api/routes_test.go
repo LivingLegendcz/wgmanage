@@ -39,7 +39,7 @@ func TestRouteModesInConfig(t *testing.T) {
 		t.Fatalf("stored %+v", p)
 	}
 	code, b = doJSON(t, "GET", base+"/peers/"+p.ID+"/config", "")
-	if code != 200 || !strings.Contains(string(b), "AllowedIPs = 10.10.0.0/24, 192.168.1.0/24\n") || !strings.Contains(string(b), "# Režim: Jen VPN síť") {
+	if code != 200 || !strings.Contains(string(b), "AllowedIPs = 10.10.0.0/24, 192.168.1.0/24\n") || !strings.Contains(string(b), "# Mode: VPN network only") {
 		t.Fatalf("config: %d\n%s", code, b)
 	}
 

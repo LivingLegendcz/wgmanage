@@ -1,13 +1,14 @@
 <!DOCTYPE html>
-<html lang="cs">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<title>wgmanage · správa WireGuard VPN</title>
+<title>wgmanage · WireGuard VPN management</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/assets/qrcode.js" defer></script>
+<script src="/i18n.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -29,34 +30,36 @@
 <section id="login" class="login hidden" aria-labelledby="login-title">
   <form class="login-box" id="login-form" novalidate>
     <div class="wordmark wordmark-lg"><span class="mark" aria-hidden="true"></span>wgmanage</div>
-    <h1 id="login-title">Přihlášení správce</h1>
-    <p class="muted">Zadej API klíč ze souboru <code>config.toml</code> (<code>api_key</code>). Klíč zůstane jen v této záložce prohlížeče.</p>
-    <label for="login-key-input">API klíč</label>
+    <h1 id="login-title" data-i18n="login.title">Administrator sign-in</h1>
+    <p class="muted" data-i18n="login.text">Enter the API key from <code>config.toml</code> (<code>api_key</code>). The key stays in this browser tab only.</p>
+    <label for="login-key-input" data-i18n="login.key">API key</label>
     <input type="password" id="login-key-input" autocomplete="current-password" spellcheck="false" required>
     <p id="login-error" class="field-error" role="alert"></p>
-    <button class="btn btn-primary btn-block" type="submit" id="login-btn">Přihlásit</button>
+    <button class="btn btn-primary btn-block" type="submit" id="login-btn" data-i18n="login.submit">Sign in</button>
+    <div class="login-lang"><select class="lang-select" data-i18n-attr="aria-label:lang.label" aria-label="Language"></select></div>
   </form>
 </section>
 
 <div id="app" class="app hidden">
 <header class="topbar">
   <div class="wordmark"><span class="mark" aria-hidden="true"></span>wgmanage</div>
-  <nav class="viewnav" aria-label="Sekce">
-    <button class="navlink" data-action="show-view" data-view="peers" aria-current="page">Peeři</button>
-    <button class="navlink" data-action="show-view" data-view="audit">Audit log</button>
+  <nav class="viewnav" aria-label="Sections" data-i18n-attr="aria-label:nav.sections">
+    <button class="navlink" data-action="show-view" data-view="peers" aria-current="page" data-i18n="nav.peers">Peers</button>
+    <button class="navlink" data-action="show-view" data-view="audit" data-i18n="nav.audit">Audit log</button>
   </nav>
   <div class="topbar-right">
     <span class="refresh-state" id="refresh-state" aria-live="off"></span>
-    <button class="icon-btn" data-action="refresh" title="Obnovit teď (R)" aria-label="Obnovit"><svg><use href="#i-refresh"/></svg></button>
-    <button class="icon-btn" data-action="toggle-theme" id="theme-btn" title="Přepnout vzhled" aria-label="Přepnout světlý / tmavý vzhled"><svg><use href="#i-theme"/></svg></button>
-    <button class="btn btn-ghost btn-sm" data-action="download-backup" title="Stáhnout zálohu peers.yaml, tajných klíčů a tokenů (ZIP)">Záloha</button>
-    <button class="btn btn-ghost btn-sm" data-action="logout">Odhlásit</button>
+    <button class="icon-btn" data-action="refresh" title="Refresh now (R)" aria-label="Refresh" data-i18n-attr="title:top.refresh_title;aria-label:top.refresh"><svg><use href="#i-refresh"/></svg></button>
+    <button class="icon-btn" data-action="toggle-theme" id="theme-btn" title="Switch theme" aria-label="Switch light / dark theme" data-i18n-attr="title:top.theme_title;aria-label:top.theme"><svg><use href="#i-theme"/></svg></button>
+    <select class="lang-select" data-i18n-attr="aria-label:lang.label;title:lang.label" aria-label="Language" title="Language"></select>
+    <button class="btn btn-ghost btn-sm" data-action="download-backup" title="Download a backup of peers.yaml, secret keys and tokens (ZIP)" data-i18n-attr="title:top.backup_title" data-i18n="top.backup">Backup</button>
+    <button class="btn btn-ghost btn-sm" data-action="logout" data-i18n="top.logout">Sign out</button>
   </div>
 </header>
 
 <div id="conn-banner" class="banner banner-err hidden" role="alert">
   <span id="conn-banner-text"></span>
-  <button class="btn btn-sm btn-ghost" data-action="refresh">Zkusit znovu</button>
+  <button class="btn btn-sm btn-ghost" data-action="refresh" data-i18n="common.retry">Try again</button>
 </div>
 
 <main>
@@ -64,13 +67,13 @@
   <section id="view-peers" aria-labelledby="iface-title">
     <div class="iface-bar">
       <div class="iface-tabs" role="tablist" aria-label="WireGuard interface" id="iface-tabs"></div>
-      <button class="btn btn-ghost btn-sm" data-action="open-iface-add">Nový interface</button>
+      <button class="btn btn-ghost btn-sm" data-action="open-iface-add" data-i18n="iface.new">New interface</button>
     </div>
 
     <div class="iface-head" id="iface-head">
       <h1 id="iface-title" class="iface-name">—</h1>
       <dl class="iface-meta" id="iface-meta"></dl>
-      <button class="btn btn-ghost btn-sm" data-action="open-iface-edit" id="iface-edit-btn">Nastavení klientů</button>
+      <button class="btn btn-ghost btn-sm" data-action="open-iface-edit" id="iface-edit-btn" data-i18n="iface.client_settings">Client settings</button>
     </div>
 
     <div class="stats" id="stats"></div>
@@ -78,42 +81,42 @@
     <div class="toolbar">
       <div class="search">
         <svg aria-hidden="true"><use href="#i-search"/></svg>
-        <input type="search" id="peer-search" placeholder="Hledat jméno, IP, poznámku, klíč" aria-label="Hledat peery" autocomplete="off">
+        <input type="search" id="peer-search" placeholder="Search name, IP, notes, key" aria-label="Search peers" data-i18n-attr="placeholder:peers.search_ph;aria-label:peers.search" autocomplete="off">
         <kbd class="search-kbd" aria-hidden="true">/</kbd>
       </div>
-      <div class="filters" role="group" aria-label="Filtr stavu" id="filters"></div>
+      <div class="filters" role="group" aria-label="Status filter" data-i18n-attr="aria-label:peers.filter" id="filters"></div>
       <div class="toolbar-right">
-        <button class="btn btn-ghost btn-sm" data-action="export-csv" title="Export aktuálně filtrovaného seznamu do CSV">Export CSV</button>
-        <button class="btn btn-primary btn-sm" data-action="open-add" title="Přidat peera (N)"><svg aria-hidden="true"><use href="#i-plus"/></svg>Přidat peera</button>
+        <button class="btn btn-ghost btn-sm" data-action="export-csv" title="Export the currently filtered list to CSV" data-i18n-attr="title:peers.csv_title" data-i18n="peers.csv">Export CSV</button>
+        <button class="btn btn-primary btn-sm" data-action="open-add" title="Add peer (N)" data-i18n-attr="title:peer.add_title"><svg aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="peer.add">Add peer</span></button>
       </div>
     </div>
 
-    <div class="bulkbar hidden" id="bulkbar" role="region" aria-label="Hromadné akce">
+    <div class="bulkbar hidden" id="bulkbar" role="region" aria-label="Bulk actions" data-i18n-attr="aria-label:bulk.region">
       <span id="bulk-count"></span>
-      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="links">Vytvořit odkazy</button>
-      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="enable">Zapnout</button>
-      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="disable">Vypnout</button>
-      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="extend">Prodloužit platnost…</button>
-      <button class="btn btn-sm btn-danger-ghost" data-action="bulk" data-op="delete">Smazat</button>
-      <button class="btn btn-sm btn-link" data-action="clear-selection">Zrušit výběr</button>
+      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="links" data-i18n="bulk.op_links">Create links</button>
+      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="enable" data-i18n="common.enable">Enable</button>
+      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="disable" data-i18n="common.disable">Disable</button>
+      <button class="btn btn-sm btn-ghost" data-action="bulk" data-op="extend" data-i18n="bulk.op_extend">Extend validity…</button>
+      <button class="btn btn-sm btn-danger-ghost" data-action="bulk" data-op="delete" data-i18n="common.delete">Delete</button>
+      <button class="btn btn-sm btn-link" data-action="clear-selection" data-i18n="bulk.clear">Clear selection</button>
     </div>
 
     <div class="table-wrap">
       <table class="grid peers" id="peers-grid">
         <thead>
           <tr>
-            <th class="col-check"><input type="checkbox" id="select-all" aria-label="Vybrat vše na stránce"></th>
-            <th data-sort="name" aria-sort="none"><button class="sort">Jméno</button></th>
-            <th data-sort="ip" aria-sort="none"><button class="sort">Adresa</button></th>
-            <th data-sort="status" aria-sort="none"><button class="sort">Stav</button></th>
-            <th data-sort="handshake" aria-sort="none"><button class="sort">Handshake</button></th>
-            <th data-sort="traffic" aria-sort="none" class="num"><button class="sort">Přenos ↓ / ↑</button></th>
-            <th data-sort="expires" aria-sort="none"><button class="sort">Platnost</button></th>
-            <th>Klíč</th>
-            <th class="col-actions"><span class="sr-only">Akce</span></th>
+            <th class="col-check"><input type="checkbox" id="select-all" aria-label="Select all on this page" data-i18n-attr="aria-label:peers.select_all"></th>
+            <th data-sort="name" aria-sort="none"><button class="sort" data-i18n="col.name">Name</button></th>
+            <th data-sort="ip" aria-sort="none"><button class="sort" data-i18n="col.address">Address</button></th>
+            <th data-sort="status" aria-sort="none"><button class="sort" data-i18n="col.status">Status</button></th>
+            <th data-sort="handshake" aria-sort="none"><button class="sort" data-i18n="col.handshake">Handshake</button></th>
+            <th data-sort="traffic" aria-sort="none" class="num"><button class="sort" data-i18n="col.traffic">Traffic ↓ / ↑</button></th>
+            <th data-sort="expires" aria-sort="none"><button class="sort" data-i18n="col.expires">Expires</button></th>
+            <th data-i18n="col.key">Key</th>
+            <th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th>
           </tr>
         </thead>
-        <tbody id="peers-body"><tr><td colspan="9" class="state-cell">Načítám…</td></tr></tbody>
+        <tbody id="peers-body"><tr><td colspan="9" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </div>
     <div class="pager" id="pager"></div>
@@ -122,32 +125,32 @@
   <!-- ── Audit ───────────────────────────────────────────────────── -->
   <section id="view-audit" class="hidden" aria-labelledby="audit-title">
     <div class="iface-head">
-      <h1 id="audit-title" class="iface-name">Audit log</h1>
+      <h1 id="audit-title" class="iface-name" data-i18n="nav.audit">Audit log</h1>
       <p id="audit-status" class="chain"></p>
     </div>
     <div class="toolbar">
       <div class="search">
         <svg aria-hidden="true"><use href="#i-search"/></svg>
-        <input type="search" id="audit-search" placeholder="Hledat akci, peera, IP, detail" aria-label="Hledat v audit logu" autocomplete="off">
+        <input type="search" id="audit-search" placeholder="Search action, peer, IP, detail" aria-label="Search the audit log" data-i18n-attr="placeholder:audit.search_ph;aria-label:audit.search" autocomplete="off">
       </div>
-      <select id="audit-outcome" aria-label="Výsledek">
-        <option value="">Všechny výsledky</option>
-        <option value="ok">Jen úspěšné</option>
-        <option value="fail">Jen chyby a odmítnutí</option>
+      <select id="audit-outcome" aria-label="Outcome" data-i18n-attr="aria-label:audit.outcome">
+        <option value="" data-i18n="audit.all_outcomes">All outcomes</option>
+        <option value="ok" data-i18n="audit.only_ok">Successful only</option>
+        <option value="fail" data-i18n="audit.only_fail">Errors and rejections only</option>
       </select>
-      <select id="audit-kind" aria-label="Typ akce">
-        <option value="">Všechny akce</option>
-        <option value="peer.">Peeři</option>
-        <option value="token.">Odkazy</option>
-        <option value="claim.">Vyzvednutí konfigurace</option>
-        <option value="auth.">Přihlášení</option>
-        <option value="interface.">Interfacy</option>
+      <select id="audit-kind" aria-label="Action type" data-i18n-attr="aria-label:audit.kind">
+        <option value="" data-i18n="audit.all_actions">All actions</option>
+        <option value="peer." data-i18n="nav.peers">Peers</option>
+        <option value="token." data-i18n="audit.k_links">Links</option>
+        <option value="claim." data-i18n="audit.k_claims">Config pickups</option>
+        <option value="auth." data-i18n="audit.k_auth">Sign-ins</option>
+        <option value="interface." data-i18n="audit.k_ifaces">Interfaces</option>
       </select>
     </div>
     <div class="table-wrap">
       <table class="grid audit">
-        <thead><tr><th class="num">#</th><th>Čas</th><th>Kdo</th><th>Akce</th><th>Cíl</th><th>Detail</th></tr></thead>
-        <tbody id="audit-body"><tr><td colspan="6" class="state-cell">Načítám…</td></tr></tbody>
+        <thead><tr><th class="num">#</th><th data-i18n="audit.c_time">Time</th><th data-i18n="audit.c_who">Who</th><th data-i18n="audit.c_action">Action</th><th data-i18n="audit.c_target">Target</th><th data-i18n="audit.c_detail">Detail</th></tr></thead>
+        <tbody id="audit-body"><tr><td colspan="6" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </div>
     <div class="pager" id="audit-pager"></div>
@@ -162,7 +165,7 @@
       <h2 id="drawer-title">—</h2>
       <div id="drawer-sub" class="sheet-sub"></div>
     </div>
-    <button class="icon-btn" data-action="close-dialog" aria-label="Zavřít"><svg><use href="#i-x"/></svg></button>
+    <button class="icon-btn" data-action="close-dialog" aria-label="Close" data-i18n-attr="aria-label:common.close"><svg><use href="#i-x"/></svg></button>
   </div>
   <div class="sheet-body" id="drawer-body"></div>
 </dialog>
@@ -170,45 +173,45 @@
 <!-- ── Add peer ───────────────────────────────────────────────────── -->
 <dialog id="add-peer-modal" class="modal modal-wide" aria-labelledby="add-title">
   <form method="dialog" id="add-peer-form" novalidate>
-    <h2 id="add-title">Nový peer <span class="muted" id="add-iface"></span></h2>
+    <h2 id="add-title"><span data-i18n="add.title">New peer</span> <span class="muted" id="add-iface"></span></h2>
     <div class="field">
-      <label for="new-peer-name">Jméno</label>
+      <label for="new-peer-name" data-i18n="col.name">Name</label>
       <input type="text" id="new-peer-name" placeholder="martin-laptop" maxlength="64" autocomplete="off" required>
-      <p class="hint">Písmena, číslice, mezera a <code>- _ .</code> Musí být v rámci interface unikátní.</p>
+      <p class="hint" data-i18n="add.name_hint">Letters, digits, space and <code>- _ .</code> Must be unique within the interface.</p>
     </div>
     <div class="field">
-      <label for="new-peer-notes">Poznámka <span class="optional">nepovinné</span></label>
+      <label for="new-peer-notes"><span data-i18n="d.notes">Notes</span> <span class="optional" data-i18n="form.optional">optional</span></label>
       <input type="text" id="new-peer-notes" autocomplete="off">
     </div>
     <fieldset class="field">
-      <legend>Platnost</legend>
+      <legend data-i18n="col.expires">Expires</legend>
       <div class="chips" data-presets="new-peer-expires">
-        <button type="button" class="chip" data-days="7">7 dní</button>
-        <button type="button" class="chip" data-days="30">30 dní</button>
-        <button type="button" class="chip" data-days="90">90 dní</button>
-        <button type="button" class="chip" data-days="365">1 rok</button>
-        <button type="button" class="chip" data-days="0">Bez omezení</button>
+        <button type="button" class="chip" data-days="7" data-i18n="chip.7d">7 days</button>
+        <button type="button" class="chip" data-days="30" data-i18n="chip.30d">30 days</button>
+        <button type="button" class="chip" data-days="90" data-i18n="chip.90d">90 days</button>
+        <button type="button" class="chip" data-days="365" data-i18n="chip.1y">1 year</button>
+        <button type="button" class="chip" data-days="0" data-i18n="exp.none_cap">No expiry</button>
       </div>
-      <input type="datetime-local" id="new-peer-expires" aria-label="Platnost do">
-      <p class="hint">Prázdné pole znamená neomezenou platnost. Po vypršení se peer automaticky odpojí.</p>
+      <input type="datetime-local" id="new-peer-expires" aria-label="Valid until" data-i18n-attr="aria-label:form.valid_until">
+      <p class="hint" data-i18n="add.exp_hint">An empty field means no expiry. When it expires, the peer is disconnected automatically.</p>
     </fieldset>
     <fieldset class="field">
-      <legend>Směrování provozu</legend>
+      <legend data-i18n="form.routing">Traffic routing</legend>
       <div id="new-peer-route" class="route-picker"></div>
     </fieldset>
     <details class="advanced">
-      <summary>Vlastní veřejný klíč</summary>
+      <summary data-i18n="add.own_key">Own public key</summary>
       <div class="field">
-        <label for="new-peer-pubkey">Veřejný klíč klienta (base64)</label>
+        <label for="new-peer-pubkey" data-i18n="add.own_key_label">Client public key (base64)</label>
         <input type="text" id="new-peer-pubkey" class="mono" spellcheck="false" autocomplete="off">
-        <p class="hint">Jen pokud si klient vygeneroval klíče sám (<code>wg genkey | wg pubkey</code>). Jinak nech prázdné: klíče se vytvoří v prohlížeči uživatele při otevření odkazu.</p>
+        <p class="hint" data-i18n="add.own_key_hint">Only if the client generated its keys itself (<code>wg genkey | wg pubkey</code>). Otherwise leave it empty: the keys are created in the user's browser when the link is opened.</p>
       </div>
     </details>
-    <label class="check"><input type="checkbox" id="new-peer-link" checked> Rovnou vytvořit odkaz pro uživatele</label>
+    <label class="check"><input type="checkbox" id="new-peer-link" checked> <span data-i18n="add.create_link">Create a link for the user right away</span></label>
     <p id="add-peer-error" class="field-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
-      <button type="submit" class="btn btn-primary" id="add-peer-btn">Přidat peera</button>
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="add-peer-btn" data-i18n="peer.add">Add peer</button>
     </div>
   </form>
 </dialog>
@@ -216,37 +219,37 @@
 <!-- ── Edit peer ──────────────────────────────────────────────────── -->
 <dialog id="edit-peer-modal" class="modal modal-wide" aria-labelledby="edit-title">
   <form method="dialog" id="edit-peer-form" novalidate>
-    <h2 id="edit-title">Upravit peera</h2>
+    <h2 id="edit-title" data-i18n="edit.title">Edit peer</h2>
     <input type="hidden" id="edit-peer-id">
     <div class="field">
-      <label for="edit-peer-name">Jméno</label>
+      <label for="edit-peer-name" data-i18n="col.name">Name</label>
       <input type="text" id="edit-peer-name" maxlength="64" autocomplete="off" required>
     </div>
     <div class="field">
-      <label for="edit-peer-notes">Poznámka</label>
+      <label for="edit-peer-notes" data-i18n="d.notes">Notes</label>
       <textarea id="edit-peer-notes" rows="3"></textarea>
     </div>
     <fieldset class="field">
-      <legend>Platnost</legend>
+      <legend data-i18n="col.expires">Expires</legend>
       <div class="chips" data-presets="edit-peer-expires">
-        <button type="button" class="chip" data-days="7">+7 dní</button>
-        <button type="button" class="chip" data-days="30">+30 dní</button>
-        <button type="button" class="chip" data-days="90">+90 dní</button>
-        <button type="button" class="chip" data-days="365">+1 rok</button>
-        <button type="button" class="chip" data-days="0">Bez omezení</button>
+        <button type="button" class="chip" data-days="7" data-i18n="chip.p7d">+7 days</button>
+        <button type="button" class="chip" data-days="30" data-i18n="chip.p30d">+30 days</button>
+        <button type="button" class="chip" data-days="90" data-i18n="chip.p90d">+90 days</button>
+        <button type="button" class="chip" data-days="365" data-i18n="chip.p1y">+1 year</button>
+        <button type="button" class="chip" data-days="0" data-i18n="exp.none_cap">No expiry</button>
       </div>
-      <input type="datetime-local" id="edit-peer-expires" aria-label="Platnost do">
-      <p class="hint">Prázdné pole znamená neomezenou platnost. Prodloužení se počítá od dneška.</p>
+      <input type="datetime-local" id="edit-peer-expires" aria-label="Valid until" data-i18n-attr="aria-label:form.valid_until">
+      <p class="hint" data-i18n="edit.exp_hint">An empty field means no expiry. Extensions count from today.</p>
     </fieldset>
     <fieldset class="field">
-      <legend>Směrování provozu</legend>
+      <legend data-i18n="form.routing">Traffic routing</legend>
       <div id="edit-peer-route" class="route-picker"></div>
     </fieldset>
-    <p class="hint">Změna směrování platí pro nově staženou konfiguraci. Uživatel si ji musí stáhnout znovu (nový odkaz).</p>
+    <p class="hint" data-i18n="edit.route_hint">A routing change applies to newly downloaded configurations. The user must download it again (new link).</p>
     <p id="edit-peer-error" class="field-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
-      <button type="submit" class="btn btn-primary" id="edit-peer-btn">Uložit</button>
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="edit-peer-btn" data-i18n="common.save">Save</button>
     </div>
   </form>
 </dialog>
@@ -254,24 +257,24 @@
 <!-- ── Extend (bulk) ──────────────────────────────────────────────── -->
 <dialog id="extend-modal" class="modal" aria-labelledby="extend-title">
   <form method="dialog" id="extend-form" novalidate>
-    <h2 id="extend-title">Prodloužit platnost</h2>
+    <h2 id="extend-title" data-i18n="extend.title">Extend validity</h2>
     <p class="lead" id="extend-lead"></p>
     <fieldset class="field">
-      <legend>Nová platnost</legend>
+      <legend data-i18n="extend.new">New validity</legend>
       <div class="chips" data-presets="extend-expires">
-        <button type="button" class="chip" data-days="30">30 dní</button>
-        <button type="button" class="chip" data-days="90">90 dní</button>
-        <button type="button" class="chip" data-days="365">1 rok</button>
-        <button type="button" class="chip" data-days="0">Bez omezení</button>
+        <button type="button" class="chip" data-days="30" data-i18n="chip.30d">30 days</button>
+        <button type="button" class="chip" data-days="90" data-i18n="chip.90d">90 days</button>
+        <button type="button" class="chip" data-days="365" data-i18n="chip.1y">1 year</button>
+        <button type="button" class="chip" data-days="0" data-i18n="exp.none_cap">No expiry</button>
       </div>
-      <input type="datetime-local" id="extend-expires" aria-label="Platnost do">
-      <p class="hint">Prázdné pole znamená neomezenou platnost.</p>
+      <input type="datetime-local" id="extend-expires" aria-label="Valid until" data-i18n-attr="aria-label:form.valid_until">
+      <p class="hint" data-i18n="extend.hint">An empty field means no expiry.</p>
     </fieldset>
-    <label class="check"><input type="checkbox" id="extend-enable" checked> Vypnuté peery zároveň zapnout</label>
+    <label class="check"><input type="checkbox" id="extend-enable" checked> <span data-i18n="extend.enable">Also enable disabled peers</span></label>
     <p id="extend-error" class="field-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
-      <button type="submit" class="btn btn-primary" id="extend-btn">Nastavit</button>
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="extend-btn" data-i18n="extend.ok">Apply</button>
     </div>
   </form>
 </dialog>
@@ -279,17 +282,17 @@
 <!-- ── Send by e-mail ─────────────────────────────────────────────── -->
 <dialog id="email-modal" class="modal" aria-labelledby="email-title">
   <form method="dialog" id="email-form" novalidate>
-    <h2 id="email-title">Poslat konfiguraci e-mailem</h2>
+    <h2 id="email-title">Send the configuration by e-mail</h2>
     <input type="hidden" id="email-peer-id">
     <div class="field">
-      <label for="email-to">E-mail příjemce</label>
-      <input type="email" id="email-to" placeholder="jmeno@firma.cz" autocomplete="off" required>
+      <label for="email-to" data-i18n="send.email_to">Recipient e-mail</label>
+      <input type="email" id="email-to" placeholder="name@example.com" data-i18n-attr="placeholder:send.email_ph" autocomplete="off" required>
     </div>
-    <p class="hint">Zpráva obsahuje QR kód, soubor <code>.conf</code> v příloze a jednorázový odkaz. Privátní klíč tak odchází e-mailem; bezpečnější je poslat jen odkaz.</p>
+    <p class="hint" data-i18n="send.email_hint">The message contains a QR code, the <code>.conf</code> file as an attachment and a one-time link. The private key therefore travels by e-mail; sending just a link is safer.</p>
     <p id="email-error" class="field-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zavřít</button>
-      <button type="submit" class="btn btn-primary" id="email-send-btn">Odeslat</button>
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.close">Close</button>
+      <button type="submit" class="btn btn-primary" id="email-send-btn" data-i18n="send.send">Send</button>
     </div>
   </form>
 </dialog>
@@ -297,94 +300,94 @@
 <!-- ── Send by Threema ────────────────────────────────────────────── -->
 <dialog id="threema-modal" class="modal" aria-labelledby="threema-title">
   <form method="dialog" id="threema-form" novalidate>
-    <h2 id="threema-title">Poslat přes Threema</h2>
+    <h2 id="threema-title">Send via Threema</h2>
     <input type="hidden" id="threema-peer-id">
     <div class="field">
-      <label for="threema-id-input">Threema ID příjemce</label>
+      <label for="threema-id-input" data-i18n="send.threema_id">Recipient Threema ID</label>
       <input type="text" id="threema-id-input" class="mono uppercase" placeholder="ABCD1234" maxlength="8" autocomplete="off" spellcheck="false" required>
-      <p class="hint">Osm znaků. Uživatel ho najde v aplikaci Threema pod Profil → Threema ID.</p>
+      <p class="hint" data-i18n="send.threema_hint">Eight characters. The user finds it in the Threema app under Profile → Threema ID.</p>
     </div>
     <p id="threema-error" class="field-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zavřít</button>
-      <button type="submit" class="btn btn-primary" id="threema-send-btn">Odeslat</button>
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.close">Close</button>
+      <button type="submit" class="btn btn-primary" id="threema-send-btn" data-i18n="send.send">Send</button>
     </div>
   </form>
 </dialog>
 
 <!-- ── Claim link ─────────────────────────────────────────────────── -->
 <dialog id="token-modal" class="modal modal-wide" aria-labelledby="token-title">
-  <h2 id="token-title">Odkaz pro <span id="token-peer"></span></h2>
-  <p class="lead">Jednorázový odkaz. Uživatel si po otevření vygeneruje klíče ve svém prohlížeči a server jeho privátní klíč nikdy neuvidí.</p>
+  <h2 id="token-title"><span data-i18n="token.title">Link for</span> <span id="token-peer"></span></h2>
+  <p class="lead" data-i18n="token.lead">One-time link. After opening it, the user generates the keys in their own browser and the server never sees their private key.</p>
   <div class="token-grid">
     <div>
       <div class="copy-field">
         <code id="token-url" class="token-url"></code>
-        <button class="btn btn-primary btn-sm" id="copy-token-btn" data-action="copy" data-copy-from="token-url">Kopírovat</button>
+        <button class="btn btn-primary btn-sm" id="copy-token-btn" data-action="copy" data-copy-from="token-url" data-i18n="common.copy">Copy</button>
       </div>
       <p class="hint" id="token-expiry"></p>
-      <p class="hint">Platnost nového odkazu: <select id="token-ttl" aria-label="Platnost odkazu">
-        <option value="1">1 hodina</option>
-        <option value="24" selected>24 hodin</option>
-        <option value="72">3 dny</option>
-        <option value="168">7 dní</option>
-      </select> <button class="btn btn-link btn-sm" data-action="regen-token">Vytvořit nový</button></p>
+      <p class="hint"><span data-i18n="token.ttl">Validity of a new link:</span> <select id="token-ttl" aria-label="Link validity" data-i18n-attr="aria-label:token.ttl_label">
+        <option value="1" data-i18n="token.ttl_1h">1 hour</option>
+        <option value="24" selected data-i18n="token.ttl_24h">24 hours</option>
+        <option value="72" data-i18n="token.ttl_3d">3 days</option>
+        <option value="168" data-i18n="token.ttl_7d">7 days</option>
+      </select> <button class="btn btn-link btn-sm" data-action="regen-token" data-i18n="token.regen">Create a new one</button></p>
     </div>
     <figure class="token-qr">
-      <img id="token-qr" alt="QR kód s odkazem">
-      <figcaption>Pro předání naživo: uživatel naskenuje fotoaparátem telefonu.</figcaption>
+      <img id="token-qr" alt="QR code with the link" data-i18n-attr="alt:token.qr_alt">
+      <figcaption data-i18n="token.qr_caption">For handing over in person: the user scans it with the phone camera.</figcaption>
     </figure>
   </div>
   <div class="actions" id="token-actions">
-    <button class="btn btn-ghost" data-action="close-dialog">Hotovo</button>
+    <button class="btn btn-ghost" data-action="close-dialog" data-i18n="common.done">Done</button>
   </div>
 </dialog>
 
 <!-- ── Bulk links result ──────────────────────────────────────────── -->
 <dialog id="links-modal" class="modal modal-wide" aria-labelledby="links-title">
-  <h2 id="links-title">Vytvořené odkazy</h2>
-  <p class="lead">Každý odkaz je jednorázový a platí 24 hodin. Seznam se po zavření už znovu nezobrazí.</p>
-  <textarea id="links-text" class="mono" rows="8" readonly aria-label="Odkazy"></textarea>
+  <h2 id="links-title" data-i18n="links.title">Created links</h2>
+  <p class="lead" data-i18n="links.lead">Each link can be used once and is valid for 24 hours. The list is not shown again after you close it.</p>
+  <textarea id="links-text" class="mono" rows="8" readonly aria-label="Links" data-i18n-attr="aria-label:links.label"></textarea>
   <div class="actions">
-    <button class="btn btn-ghost" data-action="close-dialog">Zavřít</button>
-    <button class="btn btn-primary" data-action="copy" data-copy-from="links-text">Kopírovat vše</button>
+    <button class="btn btn-ghost" data-action="close-dialog" data-i18n="common.close">Close</button>
+    <button class="btn btn-primary" data-action="copy" data-copy-from="links-text" data-i18n="links.copy_all">Copy all</button>
   </div>
 </dialog>
 
 <!-- ── New interface ──────────────────────────────────────────────── -->
 <dialog id="iface-modal" class="modal modal-wide" aria-labelledby="iface-modal-title">
   <form method="dialog" id="iface-form" novalidate>
-    <h2 id="iface-modal-title">Nový WireGuard interface</h2>
+    <h2 id="iface-modal-title" data-i18n="iface.new_title">New WireGuard interface</h2>
     <div class="field-row">
       <div class="field">
-        <label for="iface-name">Název</label>
+        <label for="iface-name" data-i18n="iface.name">Name</label>
         <input type="text" id="iface-name" class="mono" placeholder="wg1" maxlength="15" autocomplete="off" required>
       </div>
       <div class="field">
-        <label for="iface-port">UDP port</label>
+        <label for="iface-port" data-i18n="iface.port">UDP port</label>
         <input type="number" id="iface-port" class="mono" placeholder="51820" min="1" max="65535">
       </div>
     </div>
     <div class="field">
-      <label for="iface-subnet">Podsíť</label>
+      <label for="iface-subnet" data-i18n="meta.subnet">Subnet</label>
       <input type="text" id="iface-subnet" class="mono" placeholder="10.30.0.0/24" autocomplete="off" required>
     </div>
     <div class="field">
-      <label for="iface-endpoint">Veřejný endpoint pro klienty</label>
-      <input type="text" id="iface-endpoint" class="mono" placeholder="vpn.firma.cz:51820" autocomplete="off" required>
+      <label for="iface-endpoint" data-i18n="iface.endpoint">Public endpoint for clients</label>
+      <input type="text" id="iface-endpoint" class="mono" placeholder="vpn.example.com:51820" autocomplete="off" required>
     </div>
     <div class="field">
-      <label for="iface-dns">DNS pro klienty <span class="optional">nepovinné</span></label>
+      <label for="iface-dns"><span data-i18n="iface.dns">DNS for clients</span> <span class="optional" data-i18n="form.optional">optional</span></label>
       <input type="text" id="iface-dns" class="mono" placeholder="1.1.1.1" autocomplete="off">
     </div>
     <fieldset class="field">
-      <legend>Výchozí směrování klientů</legend>
+      <legend data-i18n="iface.default_routing">Default client routing</legend>
       <div id="iface-route" class="route-picker"></div>
     </fieldset>
     <p id="iface-error" class="field-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
-      <button type="submit" class="btn btn-primary" id="iface-btn">Vytvořit</button>
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="iface-btn" data-i18n="iface.create">Create</button>
     </div>
   </form>
 </dialog>
@@ -392,20 +395,20 @@
 <!-- ── Interface client settings ─────────────────────────────────── -->
 <dialog id="iface-edit-modal" class="modal modal-wide" aria-labelledby="iface-edit-title">
   <form method="dialog" id="iface-edit-form" novalidate>
-    <h2 id="iface-edit-title">Nastavení klientů <span class="muted" id="iface-edit-name"></span></h2>
-    <p class="lead">Platí pro konfigurace, které se vygenerují od teď. Kdo už konfiguraci má, musí si stáhnout novou. Peer s vlastním režimem si ho ponechá.</p>
+    <h2 id="iface-edit-title"><span data-i18n="iface.client_settings">Client settings</span> <span class="muted" id="iface-edit-name"></span></h2>
+    <p class="lead" data-i18n="iface.edit_lead">Applies to configurations generated from now on. Anyone who already has a configuration must download a new one. A peer with its own mode keeps it.</p>
     <div class="field">
-      <label for="iface-edit-dns">DNS pro klienty <span class="optional">nepovinné</span></label>
+      <label for="iface-edit-dns"><span data-i18n="iface.dns">DNS for clients</span> <span class="optional" data-i18n="form.optional">optional</span></label>
       <input type="text" id="iface-edit-dns" class="mono" placeholder="1.1.1.1" autocomplete="off">
     </div>
     <fieldset class="field">
-      <legend>Výchozí směrování klientů</legend>
+      <legend data-i18n="iface.default_routing">Default client routing</legend>
       <div id="iface-edit-route" class="route-picker"></div>
     </fieldset>
     <p id="iface-edit-error" class="field-error" role="alert"></p>
     <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog">Zrušit</button>
-      <button type="submit" class="btn btn-primary" id="iface-edit-btn-save">Uložit</button>
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="iface-edit-btn-save" data-i18n="common.save">Save</button>
     </div>
   </form>
 </dialog>
@@ -416,8 +419,8 @@
     <h2 id="confirm-title"></h2>
     <div id="confirm-body" class="lead"></div>
     <div class="actions">
-      <button value="cancel" class="btn btn-ghost" id="confirm-cancel">Zrušit</button>
-      <button value="ok" class="btn btn-primary" id="confirm-ok">Potvrdit</button>
+      <button value="cancel" class="btn btn-ghost" id="confirm-cancel" data-i18n="common.cancel">Cancel</button>
+      <button value="ok" class="btn btn-primary" id="confirm-ok" data-i18n="confirm.ok">Confirm</button>
     </div>
   </form>
 </dialog>

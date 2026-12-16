@@ -21,7 +21,7 @@ import (
 )
 
 // ImportedWithoutKeyNote marks peers imported without their private key.
-const ImportedWithoutKeyNote = "Importováno z běžícího WireGuard. Privátní klíč není dostupný — pro vydání nové konfigurace peer smažte a přidejte znovu."
+const ImportedWithoutKeyNote = "Imported from the running WireGuard. The private key is not available: to issue a new configuration, delete the peer and add it again."
 
 func isZeroKey(k wgtypes.Key) bool { return k == wgtypes.Key{} }
 
@@ -226,7 +226,7 @@ func importDevice(
 			// The file name becomes the peer name and ends up in the server
 			// config as a comment — sanitize it (no newlines etc.).
 			peer.Name = validate.SanitizePeerName(cc.Name, "imported-"+primaryIP(peer, subnet))
-			peer.Notes = fmt.Sprintf("Importováno z %s.conf — plně spravováno.", peer.Name)
+			peer.Notes = fmt.Sprintf("Imported from %s.conf, fully managed.", peer.Name)
 		} else {
 			peer.Name = validate.SanitizePeerName("imported-"+primaryIP(peer, subnet), "imported")
 			peer.Notes = ImportedWithoutKeyNote

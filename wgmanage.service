@@ -17,7 +17,7 @@ TimeoutStopSec=20s
 # Files created by the service are not world readable
 UMask=0007
 
-# Potřebujeme přístup k WireGuard kernel interface
+# Needs access to the WireGuard kernel interface
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
@@ -55,7 +55,7 @@ ReadWritePaths=/var/lib/wgmanage
 # Network
 PrivateNetwork=false
 
-# Logging — výstup do journald
+# Logging — output to journald
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=wgmanage

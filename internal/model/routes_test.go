@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 )
 
 func testIface() *Interface {
@@ -114,5 +116,33 @@ func TestParseRoutesAndValidate(t *testing.T) {
 		if i := m.Info(); i.Label == "" || len(i.Details) == 0 {
 			t.Errorf("mode %s has no explanation", m)
 		}
+	}
+}
+
+// Every route mode is explained in every UI language, with as many detail
+// lines as in English (a forgotten line would silently vanish in one
+// language).
+func TestRouteModeTranslations(t *testing.T) {
+	for _, l := range i18n.Supported {
+		for _, m := range RouteModes {
+			en := routeModeTexts[i18n.EN][m]
+			tr, ok := routeModeTexts[l][m]
+			if !ok || tr.Label == "" || tr.Summary == "" {
+				t.Errorf("%s/%s: missing translation", l, m)
+				continue
+			}
+			if len(tr.Details) != len(en.Details) {
+				t.Errorf("%s/%s: %d detail lines, English has %d", l, m, len(tr.Details), len(en.Details))
+			}
+			if strings.ContainsAny(tr.Label+tr.Summary, "#[]%") {
+				t.Errorf("%s/%s: label or summary contains a character not allowed in a config comment", l, m)
+			}
+		}
+	}
+	if got := RouteSplit.InfoIn(i18n.CS).Label; got != "Jen VPN síť (split tunnel)" {
+		t.Errorf("Czech split label: %q", got)
+	}
+	if got := RouteSplit.InfoIn("xx").Label; got != RouteSplit.InfoIn(i18n.EN).Label {
+		t.Errorf("unknown language should fall back to the default (English): %q", got)
 	}
 }

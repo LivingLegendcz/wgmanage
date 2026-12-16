@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"github.com/LivingLegendcz/wgmanage/internal/validate"
 )
 
@@ -50,6 +51,10 @@ type ServerConfig struct {
 	TrustedProxies []string `toml:"trusted_proxies"`
 	DataDir        string   `toml:"data_dir"`
 	MasterSecret   string   `toml:"master_secret"`
+	// Language is the default language (en, cs, pl, es, zh) of the public
+	// claim pages, of the e-mail and Threema messages and of the comments
+	// in generated client configs. The admin UI has its own switcher.
+	Language string `toml:"language"`
 }
 
 // PublicHost returns the best available public address for this server.
@@ -173,6 +178,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("threema.private_key must be 64 hex characters")
 		}
 	}
+	if c.Server.Language != "" {
+		if _, ok := i18n.Parse(c.Server.Language); !ok {
+			return fmt.Errorf("server.language must be one of %s, got %q", i18n.Codes(), c.Server.Language)
+		}
+	}
 	if d, err := time.ParseDuration(c.WG.DefaultTokenTTL); err != nil || d < time.Hour || d > 30*24*time.Hour {
 		return fmt.Errorf("wireguard.default_token_ttl must be a duration between 1h and 720h, got %q", c.WG.DefaultTokenTTL)
 	}
@@ -245,6 +255,7 @@ func defaults() *Config {
 			ListenHTTP:  ":80",
 			ListenHTTPS: "10.10.0.1:443",
 			DataDir:     "/var/lib/wgmanage",
+			Language:    "en",
 		},
 		WG: WGConfig{
 			ConfigDir:       "/etc/wireguard",

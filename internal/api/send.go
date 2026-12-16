@@ -47,18 +47,18 @@ func (h *SendHandler) SendEmail(w http.ResponseWriter, r *http.Request) {
 	peerID := chi.URLParam(r, "peer")
 
 	if h.smtp.Host == "" {
-		jsonError(w, fmt.Errorf("SMTP není nakonfigurováno v config.toml ([smtp] sekce)"), http.StatusServiceUnavailable)
+		jsonError(w, fmt.Errorf("SMTP is not configured in config.toml ([smtp] section)"), http.StatusServiceUnavailable)
 		return
 	}
 
 	var req sendEmailRequest
 	if err := decodeJSON(r, &req); err != nil || req.To == "" {
-		jsonError(w, fmt.Errorf("pole 'to' (emailová adresa) je povinné"), http.StatusBadRequest)
+		jsonError(w, fmt.Errorf("field 'to' (e-mail address) is required"), http.StatusBadRequest)
 		return
 	}
 	addr, err := mail.ParseAddress(req.To)
 	if err != nil {
-		jsonError(w, fmt.Errorf("neplatná e-mailová adresa: %w", err), http.StatusBadRequest)
+		jsonError(w, fmt.Errorf("invalid e-mail address: %w", err), http.StatusBadRequest)
 		return
 	}
 
@@ -72,7 +72,7 @@ func (h *SendHandler) SendEmail(w http.ResponseWriter, r *http.Request) {
 	en := notify.NewEmailNotifier(h.smtp.Host, h.smtp.Port, h.smtp.User, h.smtp.Password, h.smtp.From)
 	en.STARTTLS = h.smtp.STARTTLS
 	if err := en.Send(r.Context(), msg); err != nil {
-		jsonError(w, fmt.Errorf("odeslání emailu selhalo: %w", err), http.StatusBadGateway)
+		jsonError(w, fmt.Errorf("sending the e-mail failed: %w", err), http.StatusBadGateway)
 		return
 	}
 
@@ -85,13 +85,13 @@ func (h *SendHandler) SendThreema(w http.ResponseWriter, r *http.Request) {
 	peerID := chi.URLParam(r, "peer")
 
 	if h.threema.GatewayID == "" || h.threema.APISecret == "" {
-		jsonError(w, fmt.Errorf("threema není nakonfigurováno v config.toml ([threema] gateway_id a api_secret)"), http.StatusServiceUnavailable)
+		jsonError(w, fmt.Errorf("Threema is not configured in config.toml ([threema] gateway_id and api_secret)"), http.StatusServiceUnavailable)
 		return
 	}
 
 	var req sendThreemaRequest
 	if err := decodeJSON(r, &req); err != nil || !threemaIDRe.MatchString(req.ThreemaID) {
-		jsonError(w, fmt.Errorf("pole 'threema_id' je povinné (8znakový Threema identifikátor, velká písmena a číslice)"), http.StatusBadRequest)
+		jsonError(w, fmt.Errorf("field 'threema_id' is required (8-character Threema ID, capital letters and digits)"), http.StatusBadRequest)
 		return
 	}
 
@@ -112,7 +112,7 @@ func (h *SendHandler) SendThreema(w http.ResponseWriter, r *http.Request) {
 		tn.WithE2E(key)
 	}
 	if err := tn.Send(r.Context(), msg); err != nil {
-		jsonError(w, fmt.Errorf("odeslání Threemou selhalo: %w", err), http.StatusBadGateway)
+		jsonError(w, fmt.Errorf("sending via Threema failed: %w", err), http.StatusBadGateway)
 		return
 	}
 
@@ -138,7 +138,7 @@ func (h *SendHandler) buildMsg(r *http.Request, ifaceName, peerID string, attach
 
 	tok, t, err := h.tokens.Issue(peerID, h.master, h.ttl)
 	if err != nil {
-		return notify.Message{}, http.StatusInternalServerError, fmt.Errorf("vytvoření odkazu: %w", err)
+		return notify.Message{}, http.StatusInternalServerError, fmt.Errorf("creating the link: %w", err)
 	}
 	msg := notify.Message{
 		PeerName:  peer.Name,
@@ -149,7 +149,7 @@ func (h *SendHandler) buildMsg(r *http.Request, ifaceName, peerID string, attach
 	if attach {
 		png, err := notify.RenderQRPNG(conf)
 		if err != nil {
-			return notify.Message{}, http.StatusInternalServerError, fmt.Errorf("generování QR: %w", err)
+			return notify.Message{}, http.StatusInternalServerError, fmt.Errorf("generating the QR code: %w", err)
 		}
 		msg.Config = conf
 		msg.QRCodePNG = png
