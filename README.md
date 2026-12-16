@@ -604,3 +604,7 @@ selinux/
 | `golang.org/x/crypto` | HKDF pro derivaci šifrovacích klíčů |
 | `github.com/google/uuid` | UUID generování pro peer ID |
 | `github.com/BurntSushi/toml` | TOML parsing konfigurace |
+
+## Licence
+
+wgmanage je zdarma pro **nekomerční použití** pod licencí [PolyForm Noncommercial 1.0.0](LICENSE). Každá kopie a každý fork musí zachovat soubor [LICENSE](LICENSE) i řádek `Required Notice:` ze souboru [NOTICE](NOTICE), tedy uvést, že vychází z wgmanage. Komerční použití je možné jen po domluvě s autorem.
