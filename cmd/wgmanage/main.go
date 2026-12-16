@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/LivingLegendcz/wgmanage/internal/api"
 	"github.com/LivingLegendcz/wgmanage/internal/audit"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
@@ -27,6 +26,7 @@ import (
 	appTLS "github.com/LivingLegendcz/wgmanage/internal/tls"
 	"github.com/LivingLegendcz/wgmanage/internal/validate"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 

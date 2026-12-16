@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
+	"github.com/go-chi/chi/v5"
 )
 
 // ClientPrivateKeyPlaceholder stands in for the private key in the config

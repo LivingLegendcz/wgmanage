@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/notify"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/token"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
+	"github.com/go-chi/chi/v5"
 )
 
 type TokensHandler struct {

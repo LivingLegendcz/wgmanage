@@ -18,3 +18,17 @@ build/
 .idea/
 .vscode/
 *.swp
+
+# Local binaries, coverage and secrets — never commit
+/wgmanage
+coverage.html
+*.key
+*.pem
+*.crt
+*.conf
+!contrib/**/*.conf
+.env
+.env.*
+*.db
+*.log
+.DS_Store

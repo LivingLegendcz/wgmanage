@@ -7,11 +7,11 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/LivingLegendcz/wgmanage/internal/config"
 	"github.com/LivingLegendcz/wgmanage/internal/notify"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
+	"github.com/go-chi/chi/v5"
 )
 
 var threemaIDRe = regexp.MustCompile(`^[0-9A-Z*][0-9A-Z]{7}$`)

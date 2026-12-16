@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 // Finding W1: made-up links from more clients than the per-client tables
