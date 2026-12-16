@@ -4,10 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    # Weekly run so that newly published vulnerabilities show up even
-    # when nobody pushes.
-    - cron: "17 5 * * 1"
+  # No weekly schedule: the Actions minutes are limited. The weekly
+  # govulncheck over main runs outside GitHub (scheduled check).
   workflow_dispatch:
 
 permissions:
