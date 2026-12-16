@@ -607,4 +607,4 @@ selinux/
 
 ## Licence
 
-wgmanage je zdarma pro **nekomerční použití** pod licencí [PolyForm Noncommercial 1.0.0](LICENSE). Každá kopie a každý fork musí zachovat soubor [LICENSE](LICENSE) i řádek `Required Notice:` ze souboru [NOTICE](NOTICE), tedy uvést, že vychází z wgmanage. Komerční použití je možné jen po domluvě s autorem.
+wgmanage je zdarma pro **nekomerční použití** pod licencí [wgmanage License](LICENSE) (MIT s doplněnou nekomerční podmínkou). Každá kopie a každý fork musí zachovat copyright, text licence a odkaz na původní projekt a uvést, že vychází z wgmanage. Komerční použití je možné jen s písemným svolením autora.
