@@ -24,13 +24,13 @@ type TokenStore struct {
 	mu   sync.Mutex
 	path string
 
-	// pending caches the hashes of claimable tokens for Pending, rebuilt
-	// when tokens.yaml changes (modification time or size).
-	pendingMu   sync.Mutex
-	pendingMod  time.Time
-	pendingSize int64
-	pendingOK   bool
-	pending     map[string]time.Time // hash → expiry
+	// known caches the hashes of stored tokens for Known, rebuilt when
+	// tokens.yaml changes (modification time or size).
+	knownMu   sync.Mutex
+	knownMod  time.Time
+	knownSize int64
+	knownOK   bool
+	known     map[string]struct{}
 }
 
 func NewTokenStore(dataDir string) *TokenStore {
@@ -233,41 +233,42 @@ func (s *TokenStore) Get(tok string) (model.Token, bool, error) {
 	return model.Token{}, false, nil
 }
 
-// Pending reports whether tok is a stored, unused and unexpired token. It
-// answers from an in-memory index of token hashes that is rebuilt only when
-// tokens.yaml changes, so it is cheap enough to run before rate limits that
-// protect the file. It is a hint for rate limiting only: the claim handlers
-// still check the token in full.
-func (s *TokenStore) Pending(tok string) bool {
+// Known reports whether tok is a token stored in tokens.yaml, claimable or
+// not (used and expired tokens stay until Purge). It answers from an
+// in-memory index of token hashes that is rebuilt only when tokens.yaml
+// changes, so it is cheap enough to run before the rate limits that protect
+// the file. It is a hint for rate limiting only: the claim handlers still
+// check the token in full.
+func (s *TokenStore) Known(tok string) bool {
 	if tok == "" {
 		return false
 	}
 	h := token.Hash(tok)
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
+	s.knownMu.Lock()
+	defer s.knownMu.Unlock()
 	fi, err := os.Stat(s.path)
 	switch {
 	case os.IsNotExist(err):
-		s.pending, s.pendingOK = nil, false
+		s.known, s.knownOK = nil, false
 		return false
 	case err != nil:
 		return false
 	}
-	if !s.pendingOK || !fi.ModTime().Equal(s.pendingMod) || fi.Size() != s.pendingSize {
+	if !s.knownOK || !fi.ModTime().Equal(s.knownMod) || fi.Size() != s.knownSize {
 		tf, err := s.load()
 		if err != nil {
 			return false
 		}
-		m := make(map[string]time.Time, len(tf.Tokens))
+		m := make(map[string]struct{}, len(tf.Tokens))
 		for _, t := range tf.Tokens {
-			if t.Hash != "" && !t.Used {
-				m[t.Hash] = t.ExpiresAt
+			if t.Hash != "" {
+				m[t.Hash] = struct{}{}
 			}
 		}
-		s.pending, s.pendingMod, s.pendingSize, s.pendingOK = m, fi.ModTime(), fi.Size(), true
+		s.known, s.knownMod, s.knownSize, s.knownOK = m, fi.ModTime(), fi.Size(), true
 	}
-	exp, ok := s.pending[h]
-	return ok && time.Now().Before(exp)
+	_, ok := s.known[h]
+	return ok
 }
 
 // Revoke invalidates a token identified by its ID.

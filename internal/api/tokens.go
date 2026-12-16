@@ -154,6 +154,8 @@ func claimFail(w http.ResponseWriter, r *http.Request, msg string, status int) {
 	switch status {
 	case http.StatusGone:
 		title, text = "Odkaz už neplatí", "Tento odkaz už byl použit, vypršela mu platnost, nebo správce přístup vypnul. Každý odkaz funguje jen jednou."
+	case http.StatusTooManyRequests:
+		title, text = "Příliš mnoho požadavků", "Server teď dostává příliš mnoho požadavků. Zkuste odkaz otevřít znovu za minutu."
 	case http.StatusForbidden, http.StatusNotFound:
 		title, text = "Neplatný odkaz", "Tento odkaz není platný. Zkontrolujte, že jste ho zkopírovali celý."
 	}
