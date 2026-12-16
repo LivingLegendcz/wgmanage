@@ -157,7 +157,7 @@ func ClientConfig(iface *model.Interface, peerID string, secrets *store.SecretSt
 
 // TemplatePrivateKey is the placeholder in a config template. wg-quick
 // refuses it, so a template cannot be used by mistake without the real key.
-const TemplatePrivateKey = "<VLOZ-SEM-PRIVATNI-KLIC-ZARIZENI>"
+const TemplatePrivateKey = "<PASTE-THE-DEVICE-PRIVATE-KEY-HERE>"
 
 // ErrNotClientKey is returned for a config template of a peer whose private
 // key the server knows (or that was imported without a key).
