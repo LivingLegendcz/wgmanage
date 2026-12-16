@@ -1,4 +1,6 @@
 version: 2
+# No github-actions updates: the Actions minutes are limited and every
+# Dependabot PR starts CI. Bump the actions by hand when needed.
 updates:
   - package-ecosystem: gomod
     directory: /
@@ -9,9 +11,3 @@ updates:
         patterns: ["golang.org/x/*"]
     commit-message:
       prefix: "deps"
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: "ci"
