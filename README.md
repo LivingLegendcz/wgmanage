@@ -434,7 +434,7 @@ Log se rotuje podle velikosti: při 8 MiB se `audit.jsonl` přesune na `audit.js
 | Rotace klíčů | `rotate-keys` ověří peera předem, při chybě vrátí původní klíč |
 | systemd | `CAP_NET_ADMIN` (ne root), `ProtectSystem=strict`, `NoNewPrivileges=true`, seccomp `SystemCallFilter=@system-service`, `RestrictAddressFamilies`, `MemoryDenyWriteExecute`, `Protect*` (ověř `systemd-analyze security wgmanage`) |
 | Web UI / claim | CSP bez `unsafe-inline` (`script-src 'self'; style-src 'self'`), žádné inline skripty, styly ani `onclick` |
-| CI | GitHub Actions: build, `go vet`, testy s `-race`, gofmt, staticcheck, govulncheck (i týdně), kontrola systemd unitu; Dependabot |
+| CI | GitHub Actions: build, `go vet`, testy s `-race`, gofmt, staticcheck, govulncheck, kontrola systemd unitu; Dependabot. Týdenní govulncheck nad main běží mimo GitHub Actions |
 | Rate limiting | Klouzavé okno; 200 req/min (admin), 20 req/min (/claim) na IPv4 adresu nebo IPv6 /64, 60 req/min (/claim) na IPv6 /48 a globálně 600 req/min pro neznámé odkazy; známý odkaz jen 30 req/min na odkaz; tabulky se stropem 100 000 klientů |
 | Audit přihlášení | Neúspěšná autentizace a odmítnutí allowlistem se logují s IP (pro fail2ban), s vlastním rozpočtem na zdroj, takže je zahlcení jinými požadavky neskryje; filtr a jail v `contrib/fail2ban/` |
 | Validace vstupu | Název: max 64 znaků; subnet: CIDR max /16, bez překryvu s jiným interfacem; port: unikátní; endpoint: hostname/IP + port; DNS: IP + search domény |
