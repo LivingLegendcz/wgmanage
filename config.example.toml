@@ -1,98 +1,106 @@
-# wgmanage — příklad konfigurace
-# Zkopíruj do /etc/wgmanage/config.toml a uprav
+# wgmanage — example configuration
+# Copy to /etc/wgmanage/config.toml and edit
 
 [server]
-# Doménové jméno pro Let's Encrypt certifikát
+# Domain name for the Let's Encrypt certificate
 domain = "vpn.example.com"
 
-# Email pro Let's Encrypt notifikace
+# E-mail for Let's Encrypt notifications
 acme_email = "admin@example.com"
 
-# Veřejná IP serveru — použije se pokud není nastaven domain
-# Pokud není nastaveno ani toto, wgmanage detekuje IP automaticky při startu
+# Public IP of the server — used when domain is not set
+# If this is not set either, wgmanage detects the IP automatically at startup
 # public_ip = "1.2.3.4"
 
-# Na jaké adrese poslouchat HTTP (ACME challenge + redirect)
+# Address to listen on for HTTP (ACME challenge + redirect)
 listen_http = ":80"
 
-# Na jaké adrese poslouchat HTTPS (management UI)
-# Doporučeno: jen WireGuard IP (10.10.0.1:443) → nedostupné z internetu
+# Address to listen on for HTTPS (management UI)
+# Recommended: only the WireGuard IP (10.10.0.1:443) → not reachable from the internet
 listen_https = "10.10.0.1:443"
 
-# Veřejný listener jen pro jednorázové odkazy (/claim/*) — nový uživatel ještě nemá VPN.
-# Admin API ani web UI na něm nejsou. ":443" funguje i spolu s listen_https na stejném portu
-# (jeden socket, požadavky na adresu listen_https dostanou admin rozhraní) — i na cloudu za NAT.
+# Public listener just for the one-time links (/claim/*) — a new user has no VPN yet.
+# Neither the admin API nor the web UI is served on it. ":443" also works together with
+# listen_https on the same port (one socket; requests to the listen_https address get the
+# admin interface) — even in a cloud behind NAT.
 # listen_public = ":443"
 
-# Reverse proxy před wgmanage (adresy nebo CIDR). Jen od nich se věří X-Forwarded-For.
-# Prázdné = bez proxy: klientem je vždy TCP protistrana (výchozí, doporučeno).
+# Reverse proxies in front of wgmanage (addresses or CIDRs). X-Forwarded-For is trusted only from them.
+# Empty = no proxy: the client is always the TCP peer (default, recommended).
 # trusted_proxies = ["127.0.0.1", "::1"]
 
-# Bez domény se použije self-signed certifikát (otisk je v logu při startu).
-# true = čisté HTTP — API klíč i privátní klíče jdou nešifrovaně, jen pro lokální vývoj!
+# Without a domain a self-signed certificate is used (its fingerprint is logged at startup).
+# true = plain HTTP — the API key and private keys travel unencrypted, for local development only!
 # insecure_http = false
 
-# Kde jsou uložena data (peers.yaml, peers-secrets.yaml, tokens.yaml)
+# Where the data is stored (peers.yaml, peers-secrets.yaml, tokens.yaml)
 data_dir = "/var/lib/wgmanage"
 
-# Master secret pro šifrování private klíčů v peers-secrets.yaml
-# Vygeneruj: wgmanage apikey generate-secret
-master_secret = ""  # POVINNÉ (min. 32 znaků) — bez něj server nenastartuje
+# Master secret for encrypting the private keys in peers-secrets.yaml
+# Generate with: wgmanage apikey generate-secret
+master_secret = ""  # REQUIRED (min. 32 characters) — the server does not start without it
+
+# Language of the pages people see when they open a one-time link, of the e-mail and
+# Threema messages and of the comments in generated client configs:
+# en (English, default), cs (Czech), pl (Polish), es (Spanish), zh (Chinese).
+# The claim page also has its own language switcher; the admin web UI has a switcher
+# in the top bar (the choice is remembered in the browser).
+# language = "en"
 
 [auth]
-# API klíč pro přístup k admin API a web UI
-# Vygeneruj: wgmanage apikey generate
-api_key = ""  # POVINNÉ (min. 32 znaků) — bez něj server nenastartuje
+# API key for the admin API and the web UI
+# Generate with: wgmanage apikey generate
+api_key = ""  # REQUIRED (min. 32 characters) — the server does not start without it
 
-# DOPORUČENO: omezení přístupu k admin API na konkrétní adresy (např. jen tvoje VPN zařízení).
-# Prázdné = admin API vidí každý, kdo se dostane na listen_https — při 10.10.0.1:443 tedy
-# VŠICHNI VPN klienti; chrání ho jen API klíč (server při startu varuje).
+# RECOMMENDED: restrict the admin API to specific addresses (e.g. only your own VPN device).
+# Empty = the admin API is open to anyone who reaches listen_https — with 10.10.0.1:443 that is
+# ALL VPN clients; only the API key protects it (the server warns at startup).
 # allowed_admin_cidrs = ["10.10.0.2/32"]
 
 [wireguard]
-# Adresář s WireGuard konfiguracemi (wg0.conf atd.)
+# Directory with the WireGuard configs (wg0.conf etc.)
 config_dir = "/etc/wireguard"
 
-# Jak často kontrolovat stav peerů (last handshake, expiry)
+# How often to check the peer state (last handshake, expiry)
 monitor_interval = "30s"
 
-# Výchozí platnost jednorázových odkazů (1h–720h), platí i pro e-mail a Threemu
+# Default validity of one-time links (1h–720h), also used for e-mail and Threema
 default_token_ttl = "24h"
 
-# Nečinní peery: aktivní peer, který se nepřipojil idle_days dní (nebo se od vytvoření
-# nepřipojil vůbec), se ve web UI a v `wgmanage peer list` označí jako nečinný.
-# idle_action = "disable" ho navíc automaticky vypne (jako po expiraci). 0 = vypnuto.
+# Idle peers: an active peer that has not connected for idle_days days (or has never
+# connected since it was created) is marked as idle in the web UI and in `wgmanage peer list`.
+# idle_action = "disable" also disables it automatically (like on expiry). 0 = off.
 idle_days = 60
 idle_action = "mark"
 
-# Odchozí síťové rozhraní pro NAT (MASQUERADE). Použije ho jen `sudo wgmanage interface setup`
-# při vytvoření NOVÉHO <iface>.conf (vlastní ho root) — služba sama do /etc/wireguard nezapisuje.
-# Prázdné = bez NAT pravidel.
+# Outgoing network interface for NAT (MASQUERADE). Used only by `sudo wgmanage interface setup`
+# when it creates a NEW <iface>.conf (owned by root) — the service never writes to /etc/wireguard.
+# Empty = no NAT rules.
 # nat_interface = "eth0"
 
 [smtp]
-# SMTP server pro odesílání konfigurací emailem
+# SMTP server for sending configurations by e-mail
 # host = "smtp.example.com"
 # port = 587
 # user = "noreply@example.com"
 # password = ""
 # from = "WireGuard VPN <noreply@example.com>"
-# TLS je povinné (port 465 = implicitní TLS, jinak STARTTLS); bez TLS jen relay na localhostu.
-# starttls = false povolí nešifrované spojení i na jiný relay (např. interní port 25) — nedoporučeno.
+# TLS is required (port 465 = implicit TLS, otherwise STARTTLS); without TLS only a relay on localhost.
+# starttls = false allows an unencrypted connection to another relay too (e.g. internal port 25) — not recommended.
 # starttls = false
-# Přiložit .conf a QR kód (obsahují privátní klíč) — výchozí je poslat jen jednorázový odkaz.
+# Attach the .conf and the QR code (they contain the private key) — by default only a one-time link is sent.
 # attach_config = false
 
 [threema]
 # gateway_id = "*MYGATE1"
 # api_secret = ""
-# Privátní klíč E2E gateway ID (64 hex znaků) → zprávy end-to-end šifrované (send_e2e).
-# Bez něj se použije send_simple a odkaz může přečíst i provozovatel brány.
+# Private key of the E2E gateway ID (64 hex characters) → messages are end-to-end encrypted (send_e2e).
+# Without it send_simple is used and the gateway operator can read the link too.
 # private_key = ""
 
 [log]
-# Úroveň logování: debug, info, warn, error
+# Log level: debug, info, warn, error
 level = "info"
 
-# Formát logů: json (pro produkci) nebo text (pro development)
+# Log format: json (for production) or text (for development)
 format = "json"

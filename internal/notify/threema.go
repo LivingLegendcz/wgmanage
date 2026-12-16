@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"golang.org/x/crypto/nacl/box"
 )
 
@@ -65,11 +66,12 @@ func (t *ThreemaNotifier) WithE2E(privateKey *[32]byte) *ThreemaNotifier {
 func (t *ThreemaNotifier) E2E() bool { return t.privateKey != nil }
 
 func (t *ThreemaNotifier) text(msg Message) string {
-	text := fmt.Sprintf("🔐 WireGuard VPN – %s\n\nVaše konfigurace je připravena.", msg.PeerName)
+	l := i18n.Or(msg.Lang)
+	text := fmt.Sprintf("🔐 WireGuard VPN – %s\n\n%s", msg.PeerName, i18n.T(l, "msg.threema.ready"))
 	if msg.ClaimURL != "" {
-		text += fmt.Sprintf("\n\n📎 Stáhněte si konfiguraci nebo naskenujte QR kód:\n%s\n\n(Odkaz je jednorázový", msg.ClaimURL)
-		if exp := expiryText(msg.ExpiresAt); exp != "" {
-			text += ", platí do " + exp
+		text += fmt.Sprintf("\n\n📎 %s\n%s\n\n(%s", i18n.T(l, "msg.threema.link"), msg.ClaimURL, i18n.T(l, "msg.threema.one_time"))
+		if exp := expiryText(l, msg.ExpiresAt); exp != "" {
+			text += i18n.T(l, "msg.threema.valid", exp)
 		}
 		text += ")"
 	}

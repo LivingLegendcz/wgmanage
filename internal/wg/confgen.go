@@ -15,6 +15,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/safefile"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
@@ -91,8 +92,9 @@ func RenderClientConf(iface *model.Interface, peer *model.Peer, sec *model.Secre
 		return "", err
 	}
 	d.ClientAllowedIPs = allowed
-	info := iface.EffectiveRouteMode(peer).Info()
-	d.ModeComment = []string{"Režim: " + info.Label + " (" + string(info.Mode) + ")", info.Summary}
+	l := i18n.Default()
+	info := iface.EffectiveRouteMode(peer).InfoIn(l)
+	d.ModeComment = []string{i18n.T(l, "conf.mode", info.Label, info.Mode), info.Summary}
 	for _, c := range d.ModeComment {
 		if err := validate.ConfValue("comment", strings.ReplaceAll(c, "#", "")); err != nil {
 			return "", err
@@ -155,7 +157,7 @@ func ClientConfig(iface *model.Interface, peerID string, secrets *store.SecretSt
 
 // TemplatePrivateKey is the placeholder in a config template. wg-quick
 // refuses it, so a template cannot be used by mistake without the real key.
-const TemplatePrivateKey = "<VLOZ-SEM-PRIVATNI-KLIC-ZARIZENI>"
+const TemplatePrivateKey = "<PASTE-THE-DEVICE-PRIVATE-KEY-HERE>"
 
 // ErrNotClientKey is returned for a config template of a peer whose private
 // key the server knows (or that was imported without a key).
@@ -196,7 +198,7 @@ func ClientConfigTemplate(iface *model.Interface, peerID string, secrets *store.
 	if err != nil {
 		return "", peer, err
 	}
-	return "# Šablona: nahraď PrivateKey privátním klíčem, ze kterého vznikl veřejný klíč\n" +
+	return "# " + i18n.T(i18n.Default(), "conf.template") + "\n" +
 		"# " + peer.PublicKey + " (wg genkey | tee priv | wg pubkey).\n" + conf, peer, nil
 }
 

@@ -38,12 +38,12 @@ func (d *deps) audit(action, iface, peerID, peerName string, details map[string]
 		PeerName: peerName,
 		Details:  details,
 	}); err != nil {
-		fmt.Fprintf(os.Stderr, "⚠ zápis do audit logu selhal: %v\n", err)
+		fmt.Fprintf(os.Stderr, "⚠ writing to the audit log failed: %v\n", err)
 	}
 }
 
 func auditCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "audit", Short: "Audit log (kdo co kdy změnil)"}
+	cmd := &cobra.Command{Use: "audit", Short: "Audit log (who changed what and when)"}
 
 	open := func() (*audit.Log, error) {
 		cfg, err := config.Load(cfgPath)
@@ -55,19 +55,20 @@ func auditCmd() *cobra.Command {
 
 	verify := &cobra.Command{
 		Use:   "verify",
-		Short: "Ověřit neporušenost hash řetězce",
-		Long: `Ověří hash řetězec audit logu včetně odrotovaných souborů (audit.jsonl.1 …).
+		Short: "Verify the integrity of the hash chain",
+		Long: `Verifies the hash chain of the audit log, including rotated files (audit.jsonl.1 …).
 
-Odstranění posledních záznamů řetězec neporuší. Každý záznam ale jde i do
-journalu (zpráva "audit" se seq a hash), mimo datový adresář. Porovnej s ním:
+Removing the last entries does not break the chain. Every entry is also sent to
+the journal (message "audit" with seq and hash), outside the data directory.
+Compare with it:
 
   wgmanage audit verify --from-journal
 
-nebo ručně (log.format = "json", výchozí):
+or by hand (log.format = "json", the default):
 
   journalctl -u wgmanage -o cat -g '^\{"time":"[^"]*","level":"INFO","msg":"audit",' | tail -n 1
 
-pro log.format = "text":
+for log.format = "text":
 
   journalctl -u wgmanage -o cat -g '^time=\S+ level=INFO msg=audit ' | tail -n 1
 
@@ -83,10 +84,10 @@ pro log.format = "text":
 				if expSeq, expHash, err = lastAuditFromJournal(unit); err != nil {
 					return err
 				}
-				fmt.Printf("  Journal (%s): poslední záznam #%d hash %s\n", unit, expSeq, expHash)
+				fmt.Printf("  Journal (%s): last entry #%d hash %s\n", unit, expSeq, expHash)
 			}
 			if expHash != "" && expSeq == 0 {
-				return fmt.Errorf("--expect-hash potřebuje --expect-seq")
+				return fmt.Errorf("--expect-hash needs --expect-seq")
 			}
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
@@ -112,32 +113,32 @@ pro log.format = "text":
 				if res.File != "" {
 					where = res.File
 				}
-				return fmt.Errorf("✗ audit log %s je porušen na řádku %d (záznam #%d): %s", where, res.BadLine, res.BadSeq, res.Error)
+				return fmt.Errorf("✗ audit log %s is broken at line %d (entry #%d): %s", where, res.BadLine, res.BadSeq, res.Error)
 			}
 			if res.Entries == 0 {
-				fmt.Printf("✓ %s: žádné záznamy\n", file)
+				fmt.Printf("✓ %s: no entries\n", file)
 				return nil
 			}
-			fmt.Printf("✓ %s: %d záznamů (#%d–#%d), řetězec neporušen\n", file, res.Entries, res.FirstSeq, res.LastSeq)
+			fmt.Printf("✓ %s: %d entries (#%d–#%d), chain intact\n", file, res.Entries, res.FirstSeq, res.LastSeq)
 			if res.FirstSeq > 1 {
-				fmt.Printf("  Záznamy před #%d byly odrotovány.\n", res.FirstSeq)
+				fmt.Printf("  Entries before #%d were rotated out.\n", res.FirstSeq)
 			}
-			fmt.Printf("  Poslední záznam: #%d hash %s\n", res.LastSeq, res.LastHash)
+			fmt.Printf("  Last entry: #%d hash %s\n", res.LastSeq, res.LastHash)
 			if expSeq == 0 {
-				fmt.Println("  Useknutý konec odhalí jen porovnání s journalem: --expect-seq a --expect-hash (viz --help).")
+				fmt.Println("  Only a comparison with the journal reveals a cut-off end: --expect-seq and --expect-hash (see --help).")
 			}
 			return nil
 		},
 	}
-	verify.Flags().String("file", "", "Soubor k ověření místo <data_dir>/audit.jsonl*, např. ze zálohy")
-	verify.Flags().Uint64("expect-seq", 0, "Číslo záznamu, které log musí obsahovat (poslední seq z journalu)")
-	verify.Flags().String("expect-hash", "", "Hash záznamu --expect-seq (z journalu)")
-	verify.Flags().String("from-journal", "", "Vzít seq a hash posledního záznamu z journalu dané systemd jednotky (např. wgmanage)")
+	verify.Flags().String("file", "", "File to verify instead of <data_dir>/audit.jsonl*, e.g. from a backup")
+	verify.Flags().Uint64("expect-seq", 0, "Entry number the log must contain (the last seq from the journal)")
+	verify.Flags().String("expect-hash", "", "Hash of the --expect-seq entry (from the journal)")
+	verify.Flags().String("from-journal", "", "Take the seq and hash of the last entry from the journal of this systemd unit (e.g. wgmanage)")
 	verify.Flags().Lookup("from-journal").NoOptDefVal = "wgmanage"
 
 	tail := &cobra.Command{
 		Use:   "tail",
-		Short: "Vypsat poslední záznamy",
+		Short: "Show the latest entries",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n, _ := cmd.Flags().GetInt("lines")
 			asJSON, _ := cmd.Flags().GetBool("json")
@@ -170,8 +171,8 @@ pro log.format = "text":
 			return nil
 		},
 	}
-	tail.Flags().IntP("lines", "n", 50, "Počet záznamů")
-	tail.Flags().Bool("json", false, "Výstup jako JSON lines")
+	tail.Flags().IntP("lines", "n", 50, "Number of entries")
+	tail.Flags().Bool("json", false, "Output as JSON lines")
 
 	cmd.AddCommand(verify, tail)
 	return cmd
@@ -209,7 +210,7 @@ func lastAuditFromJournal(unit string) (uint64, string, error) {
 		return 0, "", err
 	}
 	if dropped != "" {
-		return 0, "", fmt.Errorf("journald po posledním záznamu auditu v journalu (#%d) zahodil zprávy služby (%s): novější záznamy auditu mohou v journalu chybět a konec logu s ním nejde ověřit", seq, dropped)
+		return 0, "", fmt.Errorf("after the last audit entry in the journal (#%d) journald dropped messages of the service (%s): newer audit entries may be missing from the journal, so the end of the log cannot be verified against it", seq, dropped)
 	}
 	return seq, hash, nil
 }
@@ -302,7 +303,7 @@ func newestAuditJournalEntry(lines []journalLine, unit string) (uint64, string, 
 			return seq, hash, l.usec, nil
 		}
 	}
-	return 0, "", 0, fmt.Errorf("journal jednotky %s neobsahuje žádný záznam audit logu", unit)
+	return 0, "", 0, fmt.Errorf("the journal of unit %s contains no audit log entry", unit)
 }
 
 // parseAuditJournalLine reads seq and hash from one journal line of an audit
@@ -317,19 +318,19 @@ func parseAuditJournalLine(line string) (uint64, string, error) {
 			Hash string `json:"hash"`
 		}
 		if err := json.Unmarshal([]byte(line), &v); err != nil || v.Msg != "audit" {
-			return 0, "", fmt.Errorf("nerozpoznaný řádek journalu: %q", line)
+			return 0, "", fmt.Errorf("unrecognised journal line: %q", line)
 		}
 		seq, hash = v.Seq, v.Hash
 	} else {
 		kv := parseLogfmt(line)
 		if !strings.HasPrefix(line, "time=") || kv["msg"] != "audit" {
-			return 0, "", fmt.Errorf("nerozpoznaný řádek journalu: %q", line)
+			return 0, "", fmt.Errorf("unrecognised journal line: %q", line)
 		}
 		seq, _ = strconv.ParseUint(kv["seq"], 10, 64)
 		hash = kv["hash"]
 	}
 	if seq == 0 || len(hash) != 64 {
-		return 0, "", fmt.Errorf("řádek journalu neobsahuje seq a hash (starší verze?): %q", line)
+		return 0, "", fmt.Errorf("journal line has no seq and hash (older version?): %q", line)
 	}
 	return seq, hash, nil
 }

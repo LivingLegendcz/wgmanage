@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/validate"
@@ -579,7 +580,7 @@ func (h *PeersHandler) RotateKeys(w http.ResponseWriter, r *http.Request) {
 
 	jsonOK(w, map[string]string{
 		"public_key": kp.PublicKey,
-		"message":    "Klíče obnoveny. Uživatel si musí stáhnout novou konfiguraci.",
+		"message":    i18n.T(i18n.Default(), "api.keys_rotated"),
 	})
 }
 

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 )
 
 // RouteMode says which traffic a client sends into the tunnel: it decides
@@ -41,8 +43,8 @@ const DefaultRouteMode = RouteFull
 // RouteModes lists the valid modes in the order the UI shows them.
 var RouteModes = []RouteMode{RouteFull, RouteFullNoKill, RouteFullLAN, RouteSplit, RouteCustom}
 
-// RouteModeInfo is the human explanation of a mode (Czech, shown in the UI,
-// the CLI and as a comment in the generated config).
+// RouteModeInfo is the human explanation of a mode (shown in the UI, the CLI
+// and as a comment in the generated config), in one UI language.
 type RouteModeInfo struct {
 	Mode    RouteMode `json:"mode"`
 	Label   string    `json:"label"`
@@ -52,84 +54,40 @@ type RouteModeInfo struct {
 	Details []string `json:"details"`
 }
 
-var routeModeInfo = map[RouteMode]RouteModeInfo{
-	RouteFull: {
-		Mode:    RouteFull,
-		Label:   "Veškerý provoz přes VPN, s kill switchem",
-		Summary: "Všechno jde přes VPN. Když tunel běží a server je nedostupný, internet nejde a nic neuteče mimo VPN.",
-		Details: []string{
-			"Přes VPN: veškerý IPv4 i IPv6 provoz. Do internetu zařízení vystupuje s IP adresou serveru.",
-			"Spadne server nebo spojení: provoz se nikam jinam nepustí, internet nejde, dokud se tunel nespojí (nic neuteče mimo VPN).",
-			"Windows: aplikace WireGuard sama zapne „Block untunneled traffic“ (kill switch) a zablokuje i místní síť (tiskárny, NAS). Provoz mimo VPN je zakázaný, dokud tunel ručně nevypneš.",
-			"Android: kill switch i po vypnutí tunelu zapneš v systému: Nastavení → Síť → VPN → WireGuard → Trvalá VPN + Blokovat připojení bez VPN.",
-			"Linux, macOS, iOS: dokud je tunel zapnutý, jde všechno do něj. Po ručním vypnutí tunelu jde provoz zase napřímo.",
-			"Server musí mít zapnutý NAT (nat_interface), jinak klient nebude mít internet.",
-		},
-	},
-	RouteFullNoKill: {
-		Mode:    RouteFullNoKill,
-		Label:   "Veškerý provoz přes VPN, bez kill switche",
-		Summary: "Všechno jde přes VPN, ale Windows nic neblokuje a místní síť zůstane dostupná.",
-		Details: []string{
-			"Přes VPN: veškerý IPv4 i IPv6 provoz do internetu (výchozí trasa je zapsaná jako dvě poloviny 0.0.0.0/1 + 128.0.0.0/1, ::/1 + 8000::/1).",
-			"Místní síť (LAN, tiskárny, NAS) zůstává dostupná napřímo, protože její trasa je přesnější.",
-			"Spadne server nebo spojení, ale tunel je zapnutý: internet nejde (provoz dál míří do tunelu).",
-			"Tunel vypneš nebo aplikace spadne: provoz jde hned napřímo bez VPN, nic se neblokuje.",
-			"Windows: kill switch („Block untunneled traffic“) se nezapne.",
-			"Server musí mít zapnutý NAT (nat_interface), jinak klient nebude mít internet.",
-		},
-	},
-	RouteFullLAN: {
-		Mode:    RouteFullLAN,
-		Label:   "Internet přes VPN, místní síť napřímo",
-		Summary: "Internet jde přes VPN, soukromé a místní sítě (domácí LAN, tiskárny) napřímo.",
-		Details: []string{
-			"Přes VPN: internet (veřejné IPv4 a IPv6 adresy), podsíť VPN a sítě za serverem z výčtu sítí.",
-			"Napřímo: soukromé sítě 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, link-local a multicast, IPv6 fc00::/7 a fe80::/10. Firemní síť v rozsahu 10.x nebo 192.168.x, která má jít přes VPN, proto přidej do sítí.",
-			"Spadne server nebo spojení, ale tunel je zapnutý: internet nejde, místní síť funguje.",
-			"Tunel vypneš: všechno jde napřímo. Kill switch na Windows se nezapne.",
-			"Hodí se pro notebook v cizí síti, kde chceš tisknout nebo vidět NAS.",
-			"Server musí mít zapnutý NAT (nat_interface), jinak klient nebude mít internet.",
-		},
-	},
-	RouteSplit: {
-		Mode:    RouteSplit,
-		Label:   "Jen VPN síť (split tunnel)",
-		Summary: "Přes VPN jde jen provoz do VPN a do sítí za ní. Internet jde napřímo.",
-		Details: []string{
-			"Přes VPN: podsíť VPN, sítě zadané u interface a u peera a sítě za ostatními peery tohoto interface (site-to-site, např. domácí LAN za routerem).",
-			"Napřímo: všechno ostatní, hlavně běžný internet. Zařízení vystupuje do internetu se svou vlastní IP.",
-			"Spadne server nebo spojení: nejdou jen VPN sítě, internet funguje dál.",
-			"Kill switch nemá smysl a nezapne se.",
-			"Pozor na DNS: když je u interface DNS server dostupný jen přes VPN, při výpadku tunelu nepřeloží ani internetové adresy.",
-			"Server nepotřebuje NAT do internetu, jen směrování do vnitřních sítí.",
-		},
-	},
-	RouteCustom: {
-		Mode:    RouteCustom,
-		Label:   "Vlastní výčet sítí",
-		Summary: "Přes VPN jdou přesně sítě, které zadáš u peera. Nic se nepřidává.",
-		Details: []string{
-			"Přes VPN: jen zadané sítě (CIDR), např. 10.10.0.0/24, 192.168.1.0/24. Podsíť VPN se nepřidává sama, zadej ji, pokud ji klient potřebuje.",
-			"Napřímo: všechno ostatní.",
-			"Zadáš-li 0.0.0.0/0 nebo ::/0, chová se to jako plný tunel a Windows zapne kill switch.",
-		},
-	},
-}
-
-// Info returns the explanation of a mode (the default mode for unknown ones).
-func (m RouteMode) Info() RouteModeInfo {
-	if i, ok := routeModeInfo[m]; ok {
-		return i
+func validRouteMode(m RouteMode) bool {
+	for _, k := range RouteModes {
+		if k == m {
+			return true
+		}
 	}
-	return routeModeInfo[DefaultRouteMode]
+	return false
 }
 
-// AllRouteModeInfo returns the explanations of all modes in UI order.
-func AllRouteModeInfo() []RouteModeInfo {
+// Info returns the explanation of a mode in the server's default language
+// (the default mode for unknown ones).
+func (m RouteMode) Info() RouteModeInfo { return m.InfoIn(i18n.Default()) }
+
+// InfoIn returns the explanation of a mode in language l.
+func (m RouteMode) InfoIn(l i18n.Lang) RouteModeInfo {
+	if !validRouteMode(m) {
+		m = DefaultRouteMode
+	}
+	t, ok := routeModeTexts[i18n.Or(l)][m]
+	if !ok {
+		t = routeModeTexts[i18n.EN][m]
+	}
+	return RouteModeInfo{Mode: m, Label: t.Label, Summary: t.Summary, Details: t.Details}
+}
+
+// AllRouteModeInfo returns the explanations of all modes in UI order, in the
+// server's default language.
+func AllRouteModeInfo() []RouteModeInfo { return AllRouteModeInfoIn(i18n.Default()) }
+
+// AllRouteModeInfoIn returns the explanations of all modes in language l.
+func AllRouteModeInfoIn(l i18n.Lang) []RouteModeInfo {
 	out := make([]RouteModeInfo, 0, len(RouteModes))
 	for _, m := range RouteModes {
-		out = append(out, routeModeInfo[m])
+		out = append(out, m.InfoIn(l))
 	}
 	return out
 }
@@ -139,7 +97,7 @@ func ValidateRouteMode(s string) error {
 	if s == "" {
 		return nil
 	}
-	if _, ok := routeModeInfo[RouteMode(s)]; ok {
+	if validRouteMode(RouteMode(s)) {
 		return nil
 	}
 	names := make([]string, len(RouteModes))

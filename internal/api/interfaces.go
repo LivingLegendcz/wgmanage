@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/validate"
@@ -265,7 +266,12 @@ func (h *InterfacesHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, out)
 }
 
-// RouteModes returns the route modes with their explanations (for the UI).
+// RouteModes returns the route modes with their explanations (for the UI),
+// in the language given by ?lang= (default: server.language).
 func RouteModes(w http.ResponseWriter, r *http.Request) {
-	jsonOK(w, map[string]any{"default": model.DefaultRouteMode, "modes": model.AllRouteModeInfo()})
+	l, ok := i18n.Parse(r.URL.Query().Get("lang"))
+	if !ok {
+		l = i18n.Default()
+	}
+	jsonOK(w, map[string]any{"default": model.DefaultRouteMode, "modes": model.AllRouteModeInfoIn(l)})
 }

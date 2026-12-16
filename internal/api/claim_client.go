@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"github.com/LivingLegendcz/wgmanage/internal/model"
 	"github.com/LivingLegendcz/wgmanage/internal/store"
 	"github.com/LivingLegendcz/wgmanage/internal/wg"
@@ -56,16 +57,16 @@ func (s *statusRecorder) Header() http.Header         { return s.header }
 func (s *statusRecorder) Write(b []byte) (int, error) { return len(b), nil }
 func (s *statusRecorder) WriteHeader(code int)        { s.status = code }
 
-func claimStatusMessage(code int) string {
+func claimStatusMessage(l i18n.Lang, code int) string {
 	switch code {
 	case http.StatusGone:
-		return "Odkaz už byl použit nebo vypršel. Požádejte správce o nový."
+		return i18n.T(l, "claim.api.gone")
 	case http.StatusForbidden:
-		return "Neplatný odkaz."
+		return i18n.T(l, "claim.api.forbidden")
 	case http.StatusNotFound:
-		return "Přístup už neexistuje."
+		return i18n.T(l, "claim.api.not_found")
 	default:
-		return "Konfiguraci se nepodařilo vytvořit, zkuste to později."
+		return i18n.T(l, "claim.api.failed")
 	}
 }
 
@@ -74,46 +75,47 @@ func claimStatusMessage(code int) string {
 // template.
 func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Request) {
 	tok := chi.URLParam(r, "token")
+	l := claimLang(r)
 	rec := &statusRecorder{header: http.Header{}}
 	t, ok := h.validToken(rec, r, tok)
 	if !ok {
-		claimJSONError(w, claimStatusMessage(rec.status), rec.status)
+		claimJSONError(w, claimStatusMessage(l, rec.status), rec.status)
 		return
 	}
 
 	var req claimPubKeyRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		claimJSONError(w, "Neplatný požadavek.", http.StatusBadRequest)
+		claimJSONError(w, i18n.T(l, "claim.api.bad_request"), http.StatusBadRequest)
 		return
 	}
 	pub, err := wg.ParsePublicKey(req.PublicKey)
 	if err != nil {
-		claimJSONError(w, "Neplatný veřejný klíč.", http.StatusBadRequest)
+		claimJSONError(w, i18n.T(l, "claim.api.bad_key"), http.StatusBadRequest)
 		return
 	}
 
 	pf, err := h.peers.Load()
 	if err != nil {
-		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		claimJSONError(w, claimStatusMessage(l, 500), http.StatusInternalServerError)
 		return
 	}
 	iface := findPeerIface(pf, t.PeerID)
 	if iface == nil {
-		claimJSONError(w, claimStatusMessage(404), http.StatusNotFound)
+		claimJSONError(w, claimStatusMessage(l, 404), http.StatusNotFound)
 		return
 	}
 	if h.recon != nil {
 		switch err := h.recon.CheckClientKey(iface.Name, pub); {
 		case errors.Is(err, wg.ErrKernelStateUnknown):
-			claimJSONError(w, claimStatusMessage(503), http.StatusServiceUnavailable)
+			claimJSONError(w, claimStatusMessage(l, 503), http.StatusServiceUnavailable)
 			return
 		case err != nil:
-			claimJSONError(w, "Tento klíč už je použit, obnovte stránku a zkuste to znovu.", http.StatusConflict)
+			claimJSONError(w, i18n.T(l, "claim.api.key_in_use"), http.StatusConflict)
 			return
 		}
 	}
 	if pf.PublicKeyInUse(pub, t.PeerID) {
-		claimJSONError(w, "Tento klíč už je použit, obnovte stránku a zkuste to znovu.", http.StatusConflict)
+		claimJSONError(w, i18n.T(l, "claim.api.key_in_use"), http.StatusConflict)
 		return
 	}
 	// Everything that can fail for server-side reasons is checked before the
@@ -123,12 +125,12 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 		serverPub = iface.ServerPublicKey
 	}
 	if serverPub == "" {
-		claimJSONError(w, claimStatusMessage(503), http.StatusServiceUnavailable)
+		claimJSONError(w, claimStatusMessage(l, 503), http.StatusServiceUnavailable)
 		return
 	}
 	psk, err := wg.GeneratePresharedKey()
 	if err != nil {
-		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		claimJSONError(w, claimStatusMessage(l, 500), http.StatusInternalServerError)
 		return
 	}
 	// A key rotation must not interleave with the key change below: burning
@@ -146,7 +148,7 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			code = http.StatusInternalServerError
 		}
-		claimJSONError(w, claimStatusMessage(code), code)
+		claimJSONError(w, claimStatusMessage(l, code), code)
 		return
 	}
 
@@ -154,7 +156,7 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 	oldSecret, oldSecErr := h.secrets.Get(t.PeerID)
 	if err := h.secrets.Set(t.PeerID, newSecret); err != nil {
 		slog.Error("claim pubkey: store secret", "peer", t.PeerID, "err", err)
-		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		claimJSONError(w, claimStatusMessage(l, 500), http.StatusInternalServerError)
 		return
 	}
 	before, after, err := h.peers.ReplacePeerKey(iface.Name, t.PeerID, expectedKey, pub, model.KeyOriginClient)
@@ -167,7 +169,7 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 			code = http.StatusConflict
 		}
 		slog.Error("claim pubkey: update peer", "peer", t.PeerID, "err", err)
-		claimJSONError(w, claimStatusMessage(code), code)
+		claimJSONError(w, claimStatusMessage(l, code), code)
 		return
 	}
 
@@ -195,7 +197,7 @@ func (h *ClientKeysHandler) ClaimPublicKey(w http.ResponseWriter, r *http.Reques
 	conf, err := wg.RenderClientConf(iface, &after, &model.Secret{PrivateKey: ClientPrivateKeyPlaceholder, PresharedKey: psk}, serverPub)
 	if err != nil {
 		slog.Error("claim pubkey: render config", "peer", t.PeerID, "err", err)
-		claimJSONError(w, claimStatusMessage(500), http.StatusInternalServerError)
+		claimJSONError(w, claimStatusMessage(l, 500), http.StatusInternalServerError)
 		return
 	}
 	setNoStore(w)

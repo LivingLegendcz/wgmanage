@@ -3,6 +3,8 @@ package notify
 import (
 	"context"
 	"time"
+
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 )
 
 // Message carries everything needed to deliver a WireGuard config to a user.
@@ -14,6 +16,7 @@ type Message struct {
 	ExpiresAt time.Time // claim URL expiry
 	Recipient string    // email address, Threema ID, etc.
 	FileName  string    // attachment name, e.g. wg0-alice.conf
+	Lang      i18n.Lang // message language; empty = server default (server.language)
 }
 
 // Notifier is the interface all delivery backends implement.
@@ -21,9 +24,9 @@ type Notifier interface {
 	Send(ctx context.Context, msg Message) error
 }
 
-func expiryText(t time.Time) string {
+func expiryText(l i18n.Lang, t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.Local().Format("2. 1. 2006 15:04")
+	return i18n.FormatTime(l, t)
 }

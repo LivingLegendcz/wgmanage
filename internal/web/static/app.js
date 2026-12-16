@@ -34,9 +34,14 @@ const S = {
 
 // ── Formatting ────────────────────────────────────────────────────────────
 
-const nf1 = new Intl.NumberFormat('cs', { maximumFractionDigits: 1 });
-const dtf = new Intl.DateTimeFormat('cs', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const df = new Intl.DateTimeFormat('cs', { day: 'numeric', month: 'numeric', year: 'numeric' });
+// Number and date formats follow the UI language (see i18n.js).
+let nf1, dtf, df;
+function initFormats() {
+  nf1 = new Intl.NumberFormat(LANG, { maximumFractionDigits: 1 });
+  dtf = new Intl.DateTimeFormat(LANG, { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  df = new Intl.DateTimeFormat(LANG, { day: 'numeric', month: 'numeric', year: 'numeric' });
+}
+initFormats();
 
 function escHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -52,17 +57,16 @@ function bytes(b) {
 function ago(iso) {
   if (!iso) return '';
   const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000));
-  if (s < 60) return `před ${s} s`;
-  if (s < 3600) return `před ${Math.floor(s / 60)} min`;
-  if (s < 86400) return `před ${Math.floor(s / 3600)} h`;
+  if (s < 60) return t('ago.s', { n: s });
+  if (s < 3600) return t('ago.min', { n: Math.floor(s / 60) });
+  if (s < 86400) return t('ago.h', { n: Math.floor(s / 3600) });
   const d = Math.floor(s / 86400);
-  return d < 60 ? `před ${d} d` : df.format(new Date(iso));
+  return d < 60 ? t('ago.d', { n: d }) : df.format(new Date(iso));
 }
 const fmtDate = iso => iso ? dtf.format(new Date(iso)) : '';
 function toLocalInput(d) {
   return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
-function plural(n, one, few, many) { return n === 1 ? one : (n >= 2 && n <= 4 ? few : many); }
 
 // ── Peer state ────────────────────────────────────────────────────────────
 
@@ -73,7 +77,7 @@ function state(p) {
   if (isExpired(p)) return 'expired';
   return p.online ? 'online' : 'offline';
 }
-const STATE_LABEL = { online: 'online', offline: 'offline', disabled: 'vypnutý', expired: 'prošlý' };
+const stateLabel = s => t('state.' + s);
 const STATE_ORDER = { online: 0, offline: 1, expired: 2, disabled: 3 };
 const active = p => p.enabled && !isExpired(p);
 const noKey = p => !p.has_private_key && p.key_origin !== 'client';
@@ -83,15 +87,16 @@ const inactive = p => !!p.idle;
 const conflict = p => !!p.ip_conflict;
 const expiring = p => active(p) && daysLeft(p) <= EXPIRING_DAYS;
 
+// [key, label (a function: the language can change), predicate]
 const FILTERS = [
-  ['all', 'Vše', () => true],
-  ['online', 'Online', p => state(p) === 'online'],
-  ['offline', 'Offline', p => state(p) === 'offline'],
-  ['off', 'Vypnuté a prošlé', p => !active(p)],
-  ['expiring', `Vyprší do ${EXPIRING_DAYS} dní`, expiring],
-  ['inactive', 'Nečinné', inactive],
-  ['conflict', 'Konflikt IP', conflict],
-  ['nokey', 'Bez klíče', noKey],
+  ['all', () => t('filter.all'), () => true],
+  ['online', () => t('filter.online'), p => state(p) === 'online'],
+  ['offline', () => t('filter.offline'), p => state(p) === 'offline'],
+  ['off', () => t('filter.off'), p => !active(p)],
+  ['expiring', () => t('filter.expiring', { n: EXPIRING_DAYS }), expiring],
+  ['inactive', () => t('filter.inactive'), inactive],
+  ['conflict', () => t('filter.conflict'), conflict],
+  ['nokey', () => t('filter.nokey'), noKey],
 ];
 const filterFn = k => (FILTERS.find(f => f[0] === k) || FILTERS[0])[2];
 
@@ -109,7 +114,7 @@ async function api(path, opts = {}) {
   });
   if (r.status === 401) {
     sessionStorage.removeItem('apiKey');
-    showLogin('Klíč už neplatí. Přihlas se znovu.');
+    showLogin(t('login.expired'));
     throw new AuthError('unauthorized');
   }
   return r;
@@ -117,10 +122,10 @@ async function api(path, opts = {}) {
 async function apiJSON(path, opts) {
   const r = await api(path, opts);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `Chyba ${r.status}`);
+  if (!r.ok) throw new Error(data.error || t('err.status', { n: r.status }));
   return data;
 }
-const errText = e => e instanceof AuthError ? '' : (e instanceof TypeError ? 'Server neodpovídá (síťová chyba).' : e.message);
+const errText = e => e instanceof AuthError ? '' : (e instanceof TypeError ? t('err.network') : e.message);
 const peerPath = (id, rest = '') => `/interfaces/${encodeURIComponent(S.iface)}/peers/${encodeURIComponent(id)}${rest}`;
 
 // ── Toasts / dialogs ──────────────────────────────────────────────────────
@@ -136,7 +141,7 @@ function openDialog(id) { const d = $(id); if (!d.open) d.showModal(); return d;
 function closeDialog(id) { const d = $(id); if (d.open) d.close(); }
 
 let confirmResolve = null;
-function confirmBox({ title, body, ok = 'Potvrdit', danger = false }) {
+function confirmBox({ title, body, ok = t('confirm.ok'), danger = false }) {
   $('confirm-title').textContent = title;
   const b = $('confirm-body');
   if (body instanceof Node) b.replaceChildren(body); else b.textContent = body || '';
@@ -184,17 +189,17 @@ function showApp() {
 async function doLogin(e) {
   e.preventDefault();
   const key = $('login-key-input').value.trim();
-  if (!key) { $('login-error').textContent = 'Zadej API klíč.'; return; }
-  const done = busy($('login-btn'), 'Ověřuji…');
+  if (!key) { $('login-error').textContent = t('login.empty'); return; }
+  const done = busy($('login-btn'), t('login.checking'));
   let r;
   try {
     r = await fetch(API + '/interfaces', { headers: { 'Authorization': 'Bearer ' + key }, cache: 'no-store' });
-  } catch (err) { $('login-error').textContent = 'Server neodpovídá.'; done(); return; }
+  } catch (err) { $('login-error').textContent = t('login.no_server'); done(); return; }
   done();
-  if (r.status === 401) { $('login-error').textContent = 'Neplatný klíč.'; return; }
-  if (r.status === 403) { $('login-error').textContent = 'Z této IP adresy není správa povolená (admin_cidrs).'; return; }
-  if (r.status === 429) { $('login-error').textContent = 'Příliš mnoho pokusů, zkus to za chvíli.'; return; }
-  if (!r.ok) { $('login-error').textContent = `Chyba serveru ${r.status}.`; return; }
+  if (r.status === 401) { $('login-error').textContent = t('login.invalid'); return; }
+  if (r.status === 403) { $('login-error').textContent = t('login.forbidden'); return; }
+  if (r.status === 429) { $('login-error').textContent = t('login.too_many'); return; }
+  if (!r.ok) { $('login-error').textContent = t('login.server_error', { n: r.status }); return; }
   sessionStorage.setItem('apiKey', key);
   $('login-key-input').value = '';
   start();
@@ -203,7 +208,7 @@ async function doLogin(e) {
 function logout() {
   sessionStorage.removeItem('apiKey');
   S.selected.clear();
-  showLogin('Odhlášeno.');
+  showLogin(t('login.logged_out'));
 }
 
 function start() {
@@ -301,7 +306,7 @@ function setConnError(msg) {
   const b = $('conn-banner');
   b.classList.toggle('hidden', !msg);
   if (msg) {
-    $('conn-banner-text').textContent = msg + (S.lastOk ? ` Zobrazená data jsou z ${new Date(S.lastOk).toLocaleTimeString('cs')}.` : '');
+    $('conn-banner-text').textContent = msg + (S.lastOk ? ' ' + t('conn.stale', { time: new Date(S.lastOk).toLocaleTimeString(LANG) }) : '');
   }
   renderRefreshState();
 }
@@ -309,7 +314,7 @@ function renderRefreshState() {
   const el = $('refresh-state');
   if (!S.lastOk) { el.textContent = ''; return; }
   const s = Math.round((Date.now() - S.lastOk) / 1000);
-  el.textContent = s < 5 ? 'aktuální' : `aktualizováno před ${s < 60 ? s + ' s' : Math.floor(s / 60) + ' min'}`;
+  el.textContent = s < 5 ? t('refresh.current') : (s < 60 ? t('refresh.s', { n: s }) : t('refresh.min', { n: Math.floor(s / 60) }));
   el.classList.toggle('stale', !!S.loadError);
 }
 
@@ -321,8 +326,8 @@ function renderIfaceTabs() {
   tabs.innerHTML = names.map(n => {
     const i = S.ifaces[n];
     return `<button class="iface-tab" role="tab" data-action="pick-iface" data-iface="${escHtml(n)}" aria-selected="${n === S.iface}">
-      <b>${escHtml(n)}</b><span>${escHtml(i.subnet)} · ${(i.peers || []).length} ${plural((i.peers || []).length, 'peer', 'peery', 'peerů')}</span></button>`;
-  }).join('') || '<span class="muted t-small">Žádný interface. Vytvoř první, nebo importuj běžící přes <code>wgmanage import</code>.</span>';
+      <b>${escHtml(n)}</b><span>${escHtml(i.subnet)} · ${escHtml(tp('n_peers', (i.peers || []).length))}</span></button>`;
+  }).join('') || `<span class="muted t-small">${t('iface.none')}</span>`;
   renderIfaceHead();
 }
 
@@ -338,14 +343,14 @@ function renderIfaceHead() {
   $('iface-title').textContent = i ? i.name : '—';
   if (!i) { $('iface-meta').innerHTML = ''; $('stats').innerHTML = ''; return; }
   const meta = [
-    ['Endpoint', escHtml(i.endpoint)],
-    ['Port', escHtml(i.listen_port)],
-    ['Podsíť', escHtml(i.subnet)],
-    ['Adresa serveru', escHtml(i.address || '')],
-    ['DNS', escHtml(i.dns || '')],
-    ['Směrování', escHtml(routeLabel(i.route_mode)) + (i.routes ? ` <span class="t-mono t-small">+ ${escHtml(i.routes)}</span>` : '')],
-    ['Klíč serveru', i.server_public_key
-      ? `<button class="copyable" data-action="copy-text" data-text="${escHtml(i.server_public_key)}" title="Kopírovat celý klíč">${escHtml(i.server_public_key.slice(0, 10))}…</button>` : ''],
+    [t('meta.endpoint'), escHtml(i.endpoint)],
+    [t('meta.port'), escHtml(i.listen_port)],
+    [t('meta.subnet'), escHtml(i.subnet)],
+    [t('meta.address'), escHtml(i.address || '')],
+    [t('meta.dns'), escHtml(i.dns || '')],
+    [t('meta.routing'), escHtml(routeLabel(i.route_mode)) + (i.routes ? ` <span class="t-mono t-small">+ ${escHtml(i.routes)}</span>` : '')],
+    [t('meta.server_key'), i.server_public_key
+      ? `<button class="copyable" data-action="copy-text" data-text="${escHtml(i.server_public_key)}" title="${escHtml(t('meta.copy_key'))}">${escHtml(i.server_public_key.slice(0, 10))}…</button>` : ''],
   ].filter(m => m[1] !== '');
   $('iface-meta').innerHTML = meta.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
   renderStats();
@@ -363,17 +368,17 @@ function renderStats() {
   const stat = (filter, label, value, cls = '', extra = '') => {
     const inner = `<span class="k">${label}</span><span class="v">${value}</span>${extra}`;
     return `<div class="stat ${cls}">${filter
-      ? `<button data-action="set-filter" data-filter="${filter}" title="Zobrazit v seznamu">${inner}</button>` : inner}</div>`;
+      ? `<button data-action="set-filter" data-filter="${filter}" title="${escHtml(t('stat.show'))}">${inner}</button>` : inner}</div>`;
   };
   $('stats').innerHTML =
-    stat('all', 'Peerů', ps.length) +
-    stat('online', 'Online teď', `${online}<small>/ ${ps.filter(active).length} aktivních</small>`, online ? 'is-ok' : '') +
-    stat('expiring', `Vyprší do ${EXPIRING_DAYS} dní`, exp, exp ? 'is-warn' : '') +
-    stat('inactive', 'Nečinné', inact, inact ? 'is-warn' : '') +
-    stat('', 'Přenos celkem ↓ / ↑', `${bytes(rx)}<small>/ ${bytes(tx)}</small>`) +
-    stat('', 'Obsazené adresy', cap ? `${ps.length}<small>/ ${cap}</small>` : ps.length,
+    stat('all', t('stat.peers'), ps.length) +
+    stat('online', t('stat.online'), `${online}<small>/ ${escHtml(t('stat.active', { n: ps.filter(active).length }))}</small>`, online ? 'is-ok' : '') +
+    stat('expiring', t('filter.expiring', { n: EXPIRING_DAYS }), exp, exp ? 'is-warn' : '') +
+    stat('inactive', t('filter.inactive'), inact, inact ? 'is-warn' : '') +
+    stat('', t('stat.traffic'), `${bytes(rx)}<small>/ ${bytes(tx)}</small>`) +
+    stat('', t('stat.addresses'), cap ? `${ps.length}<small>/ ${cap}</small>` : ps.length,
       cap && ps.length / cap > .9 ? 'is-bad' : '',
-      cap ? `<progress max="${cap}" value="${ps.length}" aria-label="Obsazenost podsítě"></progress>` : '');
+      cap ? `<progress max="${cap}" value="${ps.length}" aria-label="${escHtml(t('stat.subnet_usage'))}"></progress>` : '');
 }
 
 // ── Peers table ───────────────────────────────────────────────────────────
@@ -383,7 +388,7 @@ function ipNum(p) {
   return m ? ((+m[1] * 256 + +m[2]) * 256 + +m[3]) * 256 + +m[4] : Infinity;
 }
 const SORTS = {
-  name: (a, b) => a.name.localeCompare(b.name, 'cs', { numeric: true }),
+  name: (a, b) => a.name.localeCompare(b.name, LANG, { numeric: true }),
   ip: (a, b) => ipNum(a) - ipNum(b),
   status: (a, b) => STATE_ORDER[state(a)] - STATE_ORDER[state(b)],
   handshake: (a, b) => (b.last_handshake ? +new Date(b.last_handshake) : 0) - (a.last_handshake ? +new Date(a.last_handshake) : 0),
@@ -402,20 +407,20 @@ function visiblePeers() {
 }
 
 function keyTag(p) {
-  if (p.has_private_key) return '<span class="tag tag-server" title="Privátní klíč je uložený (šifrovaně) na serveru. Konfiguraci lze poslat e-mailem nebo přes Threema.">na serveru</span>';
-  if (p.key_origin === 'client') return '<span class="tag tag-client" title="Klíče si vygeneroval uživatel. Server jeho privátní klíč nezná.">u klienta</span>';
-  return '<span class="tag tag-none" title="Privátní klíč není k dispozici (importovaný peer). Pošli odkaz, uživatel si vytvoří nové klíče.">chybí</span>';
+  if (p.has_private_key) return `<span class="tag tag-server" title="${escHtml(t('key.server_title'))}">${t('key.server')}</span>`;
+  if (p.key_origin === 'client') return `<span class="tag tag-client" title="${escHtml(t('key.client_title'))}">${t('key.client')}</span>`;
+  return `<span class="tag tag-none" title="${escHtml(t('key.none_title'))}">${t('key.none')}</span>`;
 }
 function expiryHtml(p) {
-  if (!p.expires_at) return '<span class="exp-none">bez omezení</span>';
+  if (!p.expires_at) return `<span class="exp-none">${t('exp.none')}</span>`;
   const d = daysLeft(p), date = escHtml(df.format(new Date(p.expires_at)));
-  if (d <= 0) return `<span class="exp-expired" title="${escHtml(fmtDate(p.expires_at))}">prošlo ${date}</span>`;
-  if (d <= EXPIRING_DAYS) return `<span class="exp-soon" title="${escHtml(fmtDate(p.expires_at))}">za ${d} ${plural(d, 'den', 'dny', 'dní')}</span>`;
+  if (d <= 0) return `<span class="exp-expired" title="${escHtml(fmtDate(p.expires_at))}">${t('exp.expired', { date })}</span>`;
+  if (d <= EXPIRING_DAYS) return `<span class="exp-soon" title="${escHtml(fmtDate(p.expires_at))}">${escHtml(tp('exp.in_days', d))}</span>`;
   return `<span class="t-mono" title="${escHtml(fmtDate(p.expires_at))}">${date}</span>`;
 }
-const stHtml = p => `<span class="st st-${state(p)}">${STATE_LABEL[state(p)]}</span>`
-  + (p.ip_conflict ? ` <span class="tag tag-bad" title="${escHtml(p.ip_conflict)}. Peer není ve WireGuardu nastavený, dokud se rozsah neopraví.">konflikt IP</span>` : '')
-  + (p.idle ? ' <span class="tag tag-none" title="Dlouho se nepřipojil (wireguard.idle_days)">nečinný</span>' : '');
+const stHtml = p => `<span class="st st-${state(p)}">${stateLabel(state(p))}</span>`
+  + (p.ip_conflict ? ` <span class="tag tag-bad" title="${escHtml(p.ip_conflict + '. ' + t('conflict.title'))}">${t('conflict.tag')}</span>` : '')
+  + (p.idle ? ` <span class="tag tag-none" title="${escHtml(t('idle.title'))}">${t('idle.tag')}</span>` : '');
 // lastSeen is the live handshake, or the last one the server remembers.
 const lastSeen = p => p.last_handshake || p.last_seen;
 
@@ -423,7 +428,7 @@ function renderFilters() {
   $('filters').innerHTML = FILTERS.map(([k, label, fn]) => {
     const n = S.peers.filter(fn).length;
     if (n === 0 && k !== 'all' && k !== S.filter && ['expiring', 'inactive', 'conflict', 'nokey'].includes(k)) return '';
-    return `<button class="filter" data-action="set-filter" data-filter="${k}" aria-pressed="${S.filter === k}">${label}<span class="n">${n}</span></button>`;
+    return `<button class="filter" data-action="set-filter" data-filter="${k}" aria-pressed="${S.filter === k}">${escHtml(label())}<span class="n">${n}</span></button>`;
   }).join('');
 }
 
@@ -434,11 +439,11 @@ function renderPeers() {
 
   const body = $('peers-body');
   if (S.loadError && !S.lastOk) {
-    body.innerHTML = `<tr><td colspan="9" class="state-cell err"><strong>Seznam peerů se nepodařilo načíst</strong>${escHtml(S.loadError)}<br><button class="btn btn-ghost btn-sm" data-action="refresh">Zkusit znovu</button></td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="state-cell err"><strong>${t('peers.load_failed')}</strong>${escHtml(S.loadError)}<br><button class="btn btn-ghost btn-sm" data-action="refresh">${t('common.retry')}</button></td></tr>`;
     $('pager').innerHTML = ''; updateBulkbar([]); return;
   }
   if (!S.iface) {
-    body.innerHTML = `<tr><td colspan="9" class="state-cell"><strong>Zatím žádný interface</strong>Vytvoř nový, nebo převezmi běžící WireGuard příkazem <code>wgmanage import</code>.<br><button class="btn btn-primary btn-sm" data-action="open-iface-add">Nový interface</button></td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="state-cell"><strong>${t('peers.no_iface')}</strong>${t('peers.no_iface_text')}<br><button class="btn btn-primary btn-sm" data-action="open-iface-add">${t('iface.new')}</button></td></tr>`;
     $('pager').innerHTML = ''; updateBulkbar([]); return;
   }
   const list = visiblePeers();
@@ -448,29 +453,29 @@ function renderPeers() {
   const pageList = list.slice(from, from + S.pageSize);
 
   if (!S.peers.length) {
-    body.innerHTML = `<tr><td colspan="9" class="state-cell"><strong>Na ${escHtml(S.iface)} zatím nikdo není</strong>Přidej prvního peera a pošli mu odkaz. Klíče si vytvoří sám ve svém prohlížeči.<br><button class="btn btn-primary btn-sm" data-action="open-add">Přidat peera</button></td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="state-cell"><strong>${t('peers.empty', { iface: escHtml(S.iface) })}</strong>${t('peers.empty_text')}<br><button class="btn btn-primary btn-sm" data-action="open-add">${t('peer.add')}</button></td></tr>`;
   } else if (!list.length) {
-    body.innerHTML = `<tr><td colspan="9" class="state-cell"><strong>Nic neodpovídá</strong>Žádný peer neodpovídá hledání nebo filtru.<br><button class="btn btn-ghost btn-sm" data-action="clear-filters">Zrušit filtr</button></td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="state-cell"><strong>${t('peers.no_match')}</strong>${t('peers.no_match_text')}<br><button class="btn btn-ghost btn-sm" data-action="clear-filters">${t('peers.clear_filter')}</button></td></tr>`;
   } else {
     body.innerHTML = pageList.map(p => {
       const sel = S.selected.has(p.id);
       const hs = lastSeen(p)
         ? `<span title="${escHtml(fmtDate(lastSeen(p)))}">${escHtml(ago(lastSeen(p)))}</span>`
-        : '<span class="t-dim">nikdy</span>';
+        : `<span class="t-dim">${t('hs.never')}</span>`;
       const traffic = (p.rx_bytes || p.tx_bytes) ? `${bytes(p.rx_bytes)} <span class="t-dim">/</span> ${bytes(p.tx_bytes)}` : '<span class="t-dim">—</span>';
       return `<tr class="peer-row${sel ? ' is-selected' : ''}${active(p) ? '' : ' is-disabled'}" data-id="${escHtml(p.id)}">
-        <td class="col-check"><input type="checkbox" data-select="${escHtml(p.id)}" aria-label="Vybrat ${escHtml(p.name)}"${sel ? ' checked' : ''}></td>
+        <td class="col-check"><input type="checkbox" data-select="${escHtml(p.id)}" aria-label="${escHtml(t('peer.select', { name: p.name }))}"${sel ? ' checked' : ''}></td>
         <td class="c-name"><button class="peer-name-btn" data-action="open-detail" data-id="${escHtml(p.id)}">${escHtml(p.name)}</button>
           ${p.notes ? `<div class="peer-notes" title="${escHtml(p.notes)}">${escHtml(p.notes)}</div>` : ''}</td>
-        <td class="c-ip ip" data-label="Adresa">${escHtml(p.allowed_ips)}</td>
+        <td class="c-ip ip" data-label="${escHtml(t('col.address'))}">${escHtml(p.allowed_ips)}</td>
         <td class="c-status">${stHtml(p)}</td>
-        <td class="c-hs t-small" data-label="Handshake">${hs}</td>
-        <td class="c-traffic num t-mono" data-label="Přenos ↓/↑">${traffic}</td>
-        <td class="c-exp t-small" data-label="Platnost">${expiryHtml(p)}</td>
-        <td class="c-key" data-label="Klíč">${keyTag(p)}</td>
+        <td class="c-hs t-small" data-label="${escHtml(t('col.handshake'))}">${hs}</td>
+        <td class="c-traffic num t-mono" data-label="${escHtml(t('col.traffic'))}">${traffic}</td>
+        <td class="c-exp t-small" data-label="${escHtml(t('col.expires'))}">${expiryHtml(p)}</td>
+        <td class="c-key" data-label="${escHtml(t('col.key'))}">${keyTag(p)}</td>
         <td class="col-actions"><div class="row-actions">
-          <button class="btn btn-ghost btn-sm" data-action="gen-token" data-id="${escHtml(p.id)}"${active(p) ? '' : ' disabled title="Peer je vypnutý nebo prošlý"'}>Odkaz</button>
-          <button class="btn btn-ghost btn-sm" data-action="open-detail" data-id="${escHtml(p.id)}">Detail</button>
+          <button class="btn btn-ghost btn-sm" data-action="gen-token" data-id="${escHtml(p.id)}"${active(p) ? '' : ` disabled title="${escHtml(t('peer.inactive'))}"`}>${t('peer.link')}</button>
+          <button class="btn btn-ghost btn-sm" data-action="open-detail" data-id="${escHtml(p.id)}">${t('peer.detail')}</button>
         </div></td>
       </tr>`;
     }).join('');
@@ -478,17 +483,17 @@ function renderPeers() {
 
   const sizes = [25, 50, 100, 250];
   $('pager').innerHTML = list.length <= sizes[0] ? '' : `
-    <span class="range">${from + 1}–${Math.min(from + S.pageSize, list.length)} z ${list.length}</span>
-    <button class="icon-btn" data-action="page" data-delta="-1" aria-label="Předchozí stránka"${S.page === 0 ? ' disabled' : ''}><svg><use href="#i-left"/></svg></button>
-    <button class="icon-btn" data-action="page" data-delta="1" aria-label="Další stránka"${S.page >= pages - 1 ? ' disabled' : ''}><svg><use href="#i-right"/></svg></button>
-    <label>Na stránku <select id="page-size">${sizes.map(n => `<option${n === S.pageSize ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`;
+    <span class="range">${escHtml(t('pager.range', { from: from + 1, to: Math.min(from + S.pageSize, list.length), total: list.length }))}</span>
+    <button class="icon-btn" data-action="page" data-delta="-1" aria-label="${escHtml(t('pager.prev'))}"${S.page === 0 ? ' disabled' : ''}><svg><use href="#i-left"/></svg></button>
+    <button class="icon-btn" data-action="page" data-delta="1" aria-label="${escHtml(t('pager.next'))}"${S.page >= pages - 1 ? ' disabled' : ''}><svg><use href="#i-right"/></svg></button>
+    <label>${t('pager.per_page')} <select id="page-size">${sizes.map(n => `<option${n === S.pageSize ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`;
   updateBulkbar(pageList);
 }
 
 function updateBulkbar(pageList) {
   const n = S.selected.size;
   $('bulkbar').classList.toggle('hidden', n === 0);
-  $('bulk-count').textContent = `Vybráno ${n}`;
+  $('bulk-count').textContent = t('bulk.selected', { n });
   const all = $('select-all');
   const onPage = pageList.filter(p => S.selected.has(p.id)).length;
   all.checked = pageList.length > 0 && onPage === pageList.length;
@@ -521,54 +526,54 @@ function renderDrawer() {
   $('drawer-sub').innerHTML = `<span data-live="state">${stHtml(p)}</span><span class="ip">${escHtml(p.allowed_ips)}</span>`;
   const id = escHtml(p.id);
   const canSend = p.has_private_key && active(p);
-  const sendTitle = !active(p) ? 'Peer je vypnutý nebo prošlý' : 'Server nezná privátní klíč. Pošli odkaz.';
+  const sendTitle = escHtml(!active(p) ? t('peer.inactive') : t('send.no_key'));
   $('drawer-body').innerHTML = `
-    ${p.ip_conflict ? `<p class="field-error" role="alert">${escHtml(p.ip_conflict)}. Peer není ve WireGuardu nastavený, dokud rozsah v peers.yaml neopravíš.</p>` : ''}
+    ${p.ip_conflict ? `<p class="field-error" role="alert">${escHtml(p.ip_conflict + '. ' + t('conflict.text'))}</p>` : ''}
     <section class="sec">
-      <h3>Spojení</h3>
+      <h3>${t('d.connection')}</h3>
       <dl class="kv">
-        <dt>Poslední handshake</dt><dd data-live="hs"></dd>
-        <dt>Odkud</dt><dd class="t-mono" data-live="ep"></dd>
+        <dt>${t('d.last_hs')}</dt><dd data-live="hs"></dd>
+        <dt>${t('d.from')}</dt><dd class="t-mono" data-live="ep"></dd>
       </dl>
       <dl class="traffic">
-        <div><dt>Přijato od klienta</dt><dd data-live="rx"></dd></div>
-        <div><dt>Odesláno klientovi</dt><dd data-live="tx"></dd></div>
+        <div><dt>${t('d.rx')}</dt><dd data-live="rx"></dd></div>
+        <div><dt>${t('d.tx')}</dt><dd data-live="tx"></dd></div>
       </dl>
     </section>
     <section class="sec">
-      <h3>Předání konfigurace</h3>
-      <p class="hint">Doporučený způsob je jednorázový odkaz: klíče vzniknou v prohlížeči uživatele.</p>
+      <h3>${t('d.handover')}</h3>
+      <p class="hint">${t('d.handover_hint')}</p>
       <div class="btn-row">
-        <button class="btn btn-primary btn-sm" data-action="gen-token" data-id="${id}"${active(p) ? '' : ` disabled title="${sendTitle}"`}>Vytvořit odkaz</button>
+        <button class="btn btn-primary btn-sm" data-action="gen-token" data-id="${id}"${active(p) ? '' : ` disabled title="${sendTitle}"`}>${t('d.create_link')}</button>
         <button class="btn btn-ghost btn-sm" data-action="open-email" data-id="${id}"${canSend ? '' : ` disabled title="${sendTitle}"`}>E-mail</button>
         <button class="btn btn-ghost btn-sm" data-action="open-threema" data-id="${id}"${canSend ? '' : ` disabled title="${sendTitle}"`}>Threema</button>
-        <button class="btn btn-ghost btn-sm" data-action="download-config" data-id="${id}"${p.has_private_key ? '' : p.key_origin === 'client' ? ' title="Šablona bez privátního klíče: uživatel do ní doplní svůj vlastní"' : ' disabled title="Server nezná privátní klíč"'}><svg aria-hidden="true"><use href="#i-down"/></svg>${p.has_private_key ? '.conf' : p.key_origin === 'client' ? 'Šablona .conf' : '.conf'}</button>
+        <button class="btn btn-ghost btn-sm" data-action="download-config" data-id="${id}"${p.has_private_key ? '' : p.key_origin === 'client' ? ` title="${escHtml(t('d.template_title'))}"` : ` disabled title="${escHtml(t('d.no_server_key'))}"`}><svg aria-hidden="true"><use href="#i-down"/></svg>${p.has_private_key ? '.conf' : p.key_origin === 'client' ? t('d.template') : '.conf'}</button>
       </div>
-      <h3 class="tok-h">Vydané odkazy</h3>
-      <ul class="tok-list" id="tok-list"><li class="muted">Načítám…</li></ul>
+      <h3 class="tok-h">${t('d.links')}</h3>
+      <ul class="tok-list" id="tok-list"><li class="muted">${t('common.loading')}</li></ul>
     </section>
     <section class="sec">
-      <h3>Údaje</h3>
+      <h3>${t('d.details')}</h3>
       <dl class="kv">
-        <dt>Adresa v tunelu</dt><dd class="t-mono">${escHtml(p.allowed_ips)}</dd>
-        <dt>Směrování</dt><dd>${escHtml(routeLabel(p.route_mode || S.ifaces[S.iface]?.route_mode))}${p.route_mode ? '' : ' <span class="muted">(podle interface)</span>'}${p.routes ? `<br><span class="t-mono t-small">${escHtml(p.routes)}</span>` : ''}</dd>
-        <dt>Platnost</dt><dd>${p.expires_at ? escHtml(fmtDate(p.expires_at)) + ' · ' + expiryHtml(p) : '<span class="exp-none">bez omezení</span>'}</dd>
-        <dt>Klíč</dt><dd>${keyTag(p)}</dd>
-        <dt>Veřejný klíč</dt><dd class="key"><code>${escHtml(p.public_key)}</code><button class="icon-btn" data-action="copy-text" data-text="${escHtml(p.public_key)}" aria-label="Kopírovat veřejný klíč"><svg><use href="#i-copy"/></svg></button></dd>
-        <dt>Vytvořen</dt><dd>${escHtml(fmtDate(p.created_at))}</dd>
+        <dt>${t('d.tunnel_address')}</dt><dd class="t-mono">${escHtml(p.allowed_ips)}</dd>
+        <dt>${t('meta.routing')}</dt><dd>${escHtml(routeLabel(p.route_mode || S.ifaces[S.iface]?.route_mode))}${p.route_mode ? '' : ` <span class="muted">${t('d.by_iface')}</span>`}${p.routes ? `<br><span class="t-mono t-small">${escHtml(p.routes)}</span>` : ''}</dd>
+        <dt>${t('col.expires')}</dt><dd>${p.expires_at ? escHtml(fmtDate(p.expires_at)) + ' · ' + expiryHtml(p) : `<span class="exp-none">${t('exp.none')}</span>`}</dd>
+        <dt>${t('col.key')}</dt><dd>${keyTag(p)}</dd>
+        <dt>${t('d.public_key')}</dt><dd class="key"><code>${escHtml(p.public_key)}</code><button class="icon-btn" data-action="copy-text" data-text="${escHtml(p.public_key)}" aria-label="${escHtml(t('d.copy_public_key'))}"><svg><use href="#i-copy"/></svg></button></dd>
+        <dt>${t('d.created')}</dt><dd>${escHtml(fmtDate(p.created_at))}</dd>
         ${p.endpoint ? `<dt>Endpoint (site-to-site)</dt><dd class="t-mono">${escHtml(p.endpoint)}</dd>` : ''}
         ${p.persistent_keepalive ? `<dt>Keepalive</dt><dd class="t-mono">${escHtml(p.persistent_keepalive)} s</dd>` : ''}
-        <dt>Poznámka</dt><dd class="notes-text">${p.notes ? escHtml(p.notes) : '<span class="muted">—</span>'}</dd>
+        <dt>${t('d.notes')}</dt><dd class="notes-text">${p.notes ? escHtml(p.notes) : '<span class="muted">—</span>'}</dd>
         <dt>ID</dt><dd class="t-mono t-dim t-small">${id}</dd>
       </dl>
     </section>
     <section class="sec">
-      <h3>Správa</h3>
+      <h3>${t('d.manage')}</h3>
       <div class="btn-row">
-        <button class="btn btn-ghost btn-sm" data-action="open-edit" data-id="${id}">Upravit</button>
-        <button class="btn btn-ghost btn-sm" data-action="toggle-peer" data-id="${id}">${p.enabled ? 'Vypnout' : 'Zapnout'}</button>
-        <button class="btn btn-ghost btn-sm" data-action="rotate-keys" data-id="${id}">Nové klíče na serveru</button>
-        <button class="btn btn-danger-ghost btn-sm" data-action="delete-peer" data-id="${id}">Smazat</button>
+        <button class="btn btn-ghost btn-sm" data-action="open-edit" data-id="${id}">${t('d.edit')}</button>
+        <button class="btn btn-ghost btn-sm" data-action="toggle-peer" data-id="${id}">${p.enabled ? t('common.disable') : t('common.enable')}</button>
+        <button class="btn btn-ghost btn-sm" data-action="rotate-keys" data-id="${id}">${t('d.rotate')}</button>
+        <button class="btn btn-danger-ghost btn-sm" data-action="delete-peer" data-id="${id}">${t('common.delete')}</button>
       </div>
     </section>`;
   updateDrawerLive();
@@ -578,10 +583,10 @@ function updateDrawerLive() {
   const d = $('peer-drawer');
   if (!d.open) return;
   const p = S.byId.get(S.drawerId);
-  if (!p) { d.close(); toast('Peer byl mezitím smazán.'); return; }
+  if (!p) { d.close(); toast(t('d.deleted_meanwhile')); return; }
   const set = (k, html) => { const el = d.querySelector(`[data-live="${k}"]`); if (el) el.innerHTML = html; };
   set('state', stHtml(p));
-  set('hs', lastSeen(p) ? `${escHtml(ago(lastSeen(p)))} <span class="t-dim t-small">${escHtml(fmtDate(lastSeen(p)))}</span>` : '<span class="muted">zatím nikdy</span>');
+  set('hs', lastSeen(p) ? `${escHtml(ago(lastSeen(p)))} <span class="t-dim t-small">${escHtml(fmtDate(lastSeen(p)))}</span>` : `<span class="muted">${t('d.never_yet')}</span>`);
   set('ep', p.remote_endpoint ? escHtml(p.remote_endpoint) : '<span class="muted">—</span>');
   set('rx', bytes(p.rx_bytes));
   set('tx', bytes(p.tx_bytes));
@@ -590,7 +595,7 @@ function updateDrawerLive() {
 async function loadTokens(id) {
   let toks;
   try { toks = await apiJSON(peerPath(id, '/tokens')); } catch (e) {
-    const l = $('tok-list'); if (l) l.innerHTML = `<li class="muted">${escHtml(errText(e) || 'Nepodařilo se načíst')}</li>`;
+    const l = $('tok-list'); if (l) l.innerHTML = `<li class="muted">${escHtml(errText(e) || t('common.load_failed'))}</li>`;
     return;
   }
   if (S.drawerId !== id) return;
@@ -599,17 +604,17 @@ async function loadTokens(id) {
   const now = Date.now();
   const open = (toks || []).filter(t => !t.used && new Date(t.expires_at) > now);
   const used = (toks || []).filter(t => t.used).length;
-  l.innerHTML = open.map(t => `<li><span class="tag tag-ok">platný</span><span class="grow">do ${escHtml(fmtDate(t.expires_at))}</span>
-      <button class="btn btn-danger-ghost btn-sm" data-action="revoke-token" data-token="${escHtml(t.id)}">Zneplatnit</button></li>`).join('') +
-    `<li class="muted">${open.length ? '' : 'Žádný platný odkaz. '}${used ? `Použité: ${used}.` : ''}</li>`;
+  l.innerHTML = open.map(k => `<li><span class="tag tag-ok">${t('tok.valid')}</span><span class="grow">${escHtml(t('tok.until', { date: fmtDate(k.expires_at) }))}</span>
+      <button class="btn btn-danger-ghost btn-sm" data-action="revoke-token" data-token="${escHtml(k.id)}">${t('tok.revoke')}</button></li>`).join('') +
+    `<li class="muted">${open.length ? '' : t('tok.none') + ' '}${used ? t('tok.used', { n: used }) : ''}</li>`;
 }
 
 async function revokeToken(tid) {
-  if (!await confirmBox({ title: 'Zneplatnit odkaz?', body: 'Kdo odkaz dostal, už si s ním konfiguraci nevyzvedne.', ok: 'Zneplatnit', danger: true })) return;
+  if (!await confirmBox({ title: t('tok.revoke_q'), body: t('tok.revoke_body'), ok: t('tok.revoke'), danger: true })) return;
   try {
     const r = await api(`/tokens/${encodeURIComponent(tid)}`, { method: 'DELETE' });
-    if (!r.ok && r.status !== 204) throw new Error(`Chyba ${r.status}`);
-    toast('Odkaz zneplatněn.');
+    if (!r.ok && r.status !== 204) throw new Error(t('err.status', { n: r.status }));
+    toast(t('tok.revoked'));
   } catch (e) { if (errText(e)) toast(errText(e), true); }
   loadTokens(S.drawerId);
 }
@@ -618,20 +623,20 @@ async function downloadConfig(id) {
   const p = S.byId.get(id);
   try {
     const r = await api(peerPath(id, '/config'));
-    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || `Chyba ${r.status}`); }
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || t('err.status', { n: r.status })); }
     download(fileNameFrom(r, `${S.iface}-${p ? p.name : id}.conf`), await r.blob());
     toast(p && !p.has_private_key && p.key_origin === 'client'
-      ? 'Šablona stažena. Uživatel do ní doplní svůj privátní klíč (řádek PrivateKey).'
-      : 'Konfigurace stažena. Obsahuje privátní klíč, zacházej s ní opatrně.');
+      ? t('conf.template_downloaded')
+      : t('conf.downloaded'));
   } catch (e) { if (errText(e)) toast(errText(e), true); }
 }
 
 // ── Add / edit ────────────────────────────────────────────────────────────
 
 function openAdd() {
-  if (!S.iface) { toast('Nejdřív vytvoř interface.', true); return; }
+  if (!S.iface) { toast(t('iface.create_first'), true); return; }
   ['new-peer-name', 'new-peer-notes', 'new-peer-expires', 'new-peer-pubkey'].forEach(i => $(i).value = '');
-  $('add-iface').textContent = 'na ' + S.iface;
+  $('add-iface').textContent = t('add.on_iface', { iface: S.iface });
   $('add-peer-error').textContent = '';
   renderRoutePicker('new-peer-route', { inherit: S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full' });
   openDialog('add-peer-modal');
@@ -641,18 +646,18 @@ function openAdd() {
 async function addPeer(e) {
   e.preventDefault();
   const name = $('new-peer-name').value.trim();
-  if (!name) { $('add-peer-error').textContent = 'Jméno je povinné.'; $('new-peer-name').focus(); return; }
+  if (!name) { $('add-peer-error').textContent = t('form.name_required'); $('new-peer-name').focus(); return; }
   const body = { name, notes: $('new-peer-notes').value.trim() };
   const exp = $('new-peer-expires').value;
   if (exp) body.expires_at = new Date(exp).toISOString();
   const pub = $('new-peer-pubkey').value.trim();
   if (pub) body.public_key = pub;
   Object.assign(body, readRoutePicker('new-peer-route'));
-  const done = busy($('add-peer-btn'), 'Přidávám…');
+  const done = busy($('add-peer-btn'), t('add.adding'));
   try {
     const p = await apiJSON(`/interfaces/${encodeURIComponent(S.iface)}/peers`, { method: 'POST', body: JSON.stringify(body) });
     closeDialog('add-peer-modal');
-    toast(`Peer ${name} přidán (${p.allowed_ips || ''}).`);
+    toast(t('add.added', { name, ip: p.allowed_ips || '' }));
     await loadPeers();
     if ($('new-peer-link').checked && p.id) genToken(p.id);
   } catch (err) {
@@ -678,14 +683,14 @@ async function savePeer(e) {
   e.preventDefault();
   const id = $('edit-peer-id').value;
   const name = $('edit-peer-name').value.trim();
-  if (!name) { $('edit-peer-error').textContent = 'Jméno je povinné.'; return; }
+  if (!name) { $('edit-peer-error').textContent = t('form.name_required'); return; }
   const exp = $('edit-peer-expires').value;
   const body = { name, notes: $('edit-peer-notes').value, expires_at: exp ? new Date(exp).toISOString() : null, ...readRoutePicker('edit-peer-route') };
-  const done = busy($('edit-peer-btn'), 'Ukládám…');
+  const done = busy($('edit-peer-btn'), t('common.saving'));
   try {
     await apiJSON(peerPath(id), { method: 'PATCH', body: JSON.stringify(body) });
     closeDialog('edit-peer-modal');
-    toast('Uloženo.');
+    toast(t('common.saved'));
     await loadPeers();
     if (S.drawerId === id && $('peer-drawer').open) renderDrawer();
   } catch (err) { $('edit-peer-error').textContent = errText(err); }
@@ -703,10 +708,10 @@ function applyPreset(chip) {
 async function togglePeer(id) {
   const p = S.byId.get(id);
   if (!p) return;
-  if (p.enabled && !await confirmBox({ title: `Vypnout ${p.name}?`, body: 'Peer se okamžitě odpojí. Klíče i nastavení zůstanou, můžeš ho později zase zapnout.', ok: 'Vypnout' })) return;
+  if (p.enabled && !await confirmBox({ title: t('disable.q', { name: p.name }), body: t('disable.body'), ok: t('common.disable') })) return;
   try {
     await apiJSON(peerPath(id, p.enabled ? '/disable' : '/enable'), { method: 'POST' });
-    toast(p.enabled ? `${p.name} vypnut.` : `${p.name} zapnut.`);
+    toast(t(p.enabled ? 'disable.done' : 'enable.done', { name: p.name }));
   } catch (e) { if (errText(e)) toast(errText(e), true); }
   await loadPeers();
   if (S.drawerId === id && $('peer-drawer').open) renderDrawer();
@@ -715,11 +720,11 @@ async function togglePeer(id) {
 async function deletePeer(id) {
   const p = S.byId.get(id);
   if (!p) return;
-  if (!await confirmBox({ title: `Smazat ${p.name}?`, body: 'Peer se odpojí a jeho klíče i vydané odkazy se zruší. Tuto operaci nelze vrátit.', ok: 'Smazat', danger: true })) return;
+  if (!await confirmBox({ title: t('delete.q', { name: p.name }), body: t('delete.body'), ok: t('common.delete'), danger: true })) return;
   try {
     const r = await api(peerPath(id), { method: 'DELETE' });
-    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || `Chyba ${r.status}`); }
-    toast(`${p.name} smazán.`);
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || t('err.status', { n: r.status })); }
+    toast(t('delete.done', { name: p.name }));
     closeDialog('peer-drawer');
     S.selected.delete(id);
   } catch (e) { if (errText(e)) toast(errText(e), true); }
@@ -730,12 +735,12 @@ async function rotateKeys(id) {
   const p = S.byId.get(id);
   if (!p) return;
   const body = document.createElement('div');
-  body.innerHTML = `<p>Server vygeneruje pro <b>${escHtml(p.name)}</b> nový klíčový pár. Stávající konfigurace uživatele <b>okamžitě přestane fungovat</b>.</p>
-    <p class="hint">Bezpečnější varianta je poslat uživateli nový odkaz: klíče si vytvoří sám a server je nezná.</p>`;
-  if (!await confirmBox({ title: 'Vygenerovat nové klíče?', body, ok: 'Vygenerovat', danger: true })) return;
+  body.innerHTML = `<p>${t('rotate.body', { name: escHtml(p.name) })}</p>
+    <p class="hint">${t('rotate.hint')}</p>`;
+  if (!await confirmBox({ title: t('rotate.q'), body, ok: t('rotate.ok'), danger: true })) return;
   try {
     await apiJSON(peerPath(id, '/rotate-keys'), { method: 'POST' });
-    toast('Klíče obnoveny. Pošli uživateli novou konfiguraci.');
+    toast(t('rotate.done'));
   } catch (e) { if (errText(e)) toast(errText(e), true); }
   await loadPeers();
   if (S.drawerId === id && $('peer-drawer').open) renderDrawer();
@@ -752,8 +757,8 @@ async function genToken(id, ttl) {
     const data = await apiJSON(peerPath(id, '/tokens'), { method: 'POST', body: JSON.stringify({ ttl_hours: ttl }) });
     $('token-peer').textContent = p ? p.name : '';
     $('token-url').textContent = data.claim_url;
-    $('token-expiry').textContent = `Platí do ${fmtDate(data.expires_at)}, lze použít jen jednou.`;
-    $('copy-token-btn').textContent = 'Kopírovat';
+    $('token-expiry').textContent = t('token.expiry', { date: fmtDate(data.expires_at) });
+    $('copy-token-btn').textContent = t('common.copy');
     const img = $('token-qr');
     if (typeof qrcode === 'function') {
       const qr = qrcode(0, 'M'); qr.addData(data.claim_url); qr.make();
@@ -774,10 +779,10 @@ async function copyText(text, btn) {
   try {
     await navigator.clipboard.writeText(text);
     if (btn && btn.classList.contains('btn')) {
-      const old = btn.textContent; btn.textContent = 'Zkopírováno';
+      const old = btn.textContent; btn.textContent = t('copy.done');
       setTimeout(() => { btn.textContent = old; }, 1600);
-    } else toast('Zkopírováno do schránky.');
-  } catch (e) { toast('Schránka není dostupná, označ text a zkopíruj ručně.', true); }
+    } else toast(t('copy.toast'));
+  } catch (e) { toast(t('copy.failed'), true); }
 }
 
 // ── E-mail / Threema ──────────────────────────────────────────────────────
@@ -789,7 +794,7 @@ function openSend(kind, id) {
   const input = kind === 'email' ? $('email-to') : $('threema-id-input');
   input.value = '';
   $(pre + '-error').textContent = '';
-  $(pre + '-title').textContent = (kind === 'email' ? 'Poslat e-mailem: ' : 'Poslat přes Threema: ') + (p ? p.name : '');
+  $(pre + '-title').textContent = t(kind === 'email' ? 'send.email_title' : 'send.threema_title', { name: p ? p.name : '' });
   openDialog(pre + '-modal');
   input.focus();
 }
@@ -801,19 +806,19 @@ async function send(kind, e) {
   let body;
   if (kind === 'email') {
     const to = $('email-to').value.trim();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) { $('email-error').textContent = 'Zadej platnou e-mailovou adresu.'; return; }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) { $('email-error').textContent = t('send.email_invalid'); return; }
     body = { to };
   } else {
     const tid = $('threema-id-input').value.trim().toUpperCase();
-    if (!/^[A-Z0-9*][A-Z0-9]{7}$/.test(tid)) { $('threema-error').textContent = 'Threema ID má přesně 8 znaků (písmena a číslice).'; return; }
+    if (!/^[A-Z0-9*][A-Z0-9]{7}$/.test(tid)) { $('threema-error').textContent = t('send.threema_invalid'); return; }
     body = { threema_id: tid };
   }
   const btn = $(kind === 'email' ? 'email-send-btn' : 'threema-send-btn');
-  const done = busy(btn, 'Odesílám…');
+  const done = busy(btn, t('send.sending'));
   try {
     await apiJSON(peerPath(id, '/send/' + kind), { method: 'POST', body: JSON.stringify(body) });
     closeDialog(pre + '-modal');
-    toast(kind === 'email' ? `Odesláno na ${body.to}.` : `Odesláno na Threema ${body.threema_id}.`);
+    toast(kind === 'email' ? t('send.email_done', { to: body.to }) : t('send.threema_done', { to: body.threema_id }));
   } catch (err) { $(pre + '-error').textContent = errText(err); }
   finally { done(); }
 }
@@ -829,8 +834,8 @@ async function runBulk(ids, label, fn) {
       fails.push(`${p ? p.name : id}: ${errText(e)}`);
     }
   }
-  if (fails.length) toast(`${label}: ${ok} v pořádku, ${fails.length} selhalo. ${fails.slice(0, 3).join('; ')}`, true);
-  else toast(`${label}: hotovo (${ok}).`);
+  if (fails.length) toast(t('bulk.partial', { label, ok, failed: fails.length }) + ' ' + fails.slice(0, 3).join('; '), true);
+  else toast(t('bulk.done', { label, ok }));
   return { ok, fails };
 }
 
@@ -840,34 +845,34 @@ async function bulk(op) {
   const names = ids.map(id => S.byId.get(id).name);
   const list = () => {
     const d = document.createElement('div');
-    d.innerHTML = `<ul>${names.slice(0, 12).map(n => `<li>${escHtml(n)}</li>`).join('')}${names.length > 12 ? `<li>a dalších ${names.length - 12}</li>` : ''}</ul>`;
+    d.innerHTML = `<ul>${names.slice(0, 12).map(n => `<li>${escHtml(n)}</li>`).join('')}${names.length > 12 ? `<li>${escHtml(t('bulk.and_more', { n: names.length - 12 }))}</li>` : ''}</ul>`;
     return d;
   };
   if (op === 'enable' || op === 'disable') {
     const targets = ids.filter(id => S.byId.get(id).enabled !== (op === 'enable'));
-    if (!targets.length) { toast(op === 'enable' ? 'Všichni vybraní už jsou zapnutí.' : 'Všichni vybraní už jsou vypnutí.'); return; }
-    if (op === 'disable' && !await confirmBox({ title: `Vypnout ${targets.length} ${plural(targets.length, 'peera', 'peery', 'peerů')}?`, body: list(), ok: 'Vypnout' })) return;
-    await runBulk(targets, op === 'enable' ? 'Zapnutí' : 'Vypnutí', id => apiJSON(peerPath(id, '/' + op), { method: 'POST' }));
+    if (!targets.length) { toast(t(op === 'enable' ? 'bulk.all_enabled' : 'bulk.all_disabled')); return; }
+    if (op === 'disable' && !await confirmBox({ title: tp('bulk.disable_q', targets.length), body: list(), ok: t('common.disable') })) return;
+    await runBulk(targets, t(op === 'enable' ? 'bulk.enabling' : 'bulk.disabling'), id => apiJSON(peerPath(id, '/' + op), { method: 'POST' }));
   } else if (op === 'delete') {
     const b = list();
-    b.insertAdjacentHTML('afterbegin', '<p>Peeři se odpojí a jejich klíče i odkazy se zruší. Nelze vrátit.</p>');
-    if (!await confirmBox({ title: `Smazat ${ids.length} ${plural(ids.length, 'peera', 'peery', 'peerů')}?`, body: b, ok: 'Smazat vše', danger: true })) return;
-    await runBulk(ids, 'Mazání', async id => {
+    b.insertAdjacentHTML('afterbegin', `<p>${t('bulk.delete_body')}</p>`);
+    if (!await confirmBox({ title: tp('bulk.delete_q', ids.length), body: b, ok: t('bulk.delete_all'), danger: true })) return;
+    await runBulk(ids, t('bulk.deleting'), async id => {
       const r = await api(peerPath(id), { method: 'DELETE' });
-      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || `Chyba ${r.status}`); }
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || t('err.status', { n: r.status })); }
       S.selected.delete(id);
     });
   } else if (op === 'extend') {
-    $('extend-lead').textContent = `Nastaví platnost pro ${ids.length} ${plural(ids.length, 'peera', 'peery', 'peerů')}: ${names.slice(0, 5).join(', ')}${names.length > 5 ? '…' : ''}`;
+    $('extend-lead').textContent = `${tp('bulk.extend_lead', ids.length)}: ${names.slice(0, 5).join(', ')}${names.length > 5 ? '…' : ''}`;
     $('extend-expires').value = toLocalInput(new Date(Date.now() + 90 * DAY));
     $('extend-error').textContent = '';
     openDialog('extend-modal');
     return;
   } else if (op === 'links') {
     const targets = ids.filter(id => active(S.byId.get(id)));
-    if (!targets.length) { toast('Odkaz lze vytvořit jen pro zapnuté peery s platností.', true); return; }
+    if (!targets.length) { toast(t('bulk.links_none'), true); return; }
     const lines = [];
-    await runBulk(targets, 'Odkazy', async (id, p) => {
+    await runBulk(targets, t('bulk.links'), async (id, p) => {
       const d = await apiJSON(peerPath(id, '/tokens'), { method: 'POST', body: JSON.stringify({ ttl_hours: 24 }) });
       lines.push(`${p.name}\t${d.claim_url}`);
     });
@@ -885,10 +890,10 @@ async function applyExtend(e) {
   const ids = [...S.selected].filter(id => S.byId.has(id));
   const v = $('extend-expires').value;
   const expires_at = v ? new Date(v).toISOString() : null;
-  if (expires_at && new Date(expires_at) <= Date.now()) { $('extend-error').textContent = 'Datum musí být v budoucnosti.'; return; }
+  if (expires_at && new Date(expires_at) <= Date.now()) { $('extend-error').textContent = t('extend.future'); return; }
   const enable = $('extend-enable').checked;
-  const done = busy($('extend-btn'), 'Nastavuji…');
-  await runBulk(ids, 'Platnost', async (id, p) => {
+  const done = busy($('extend-btn'), t('extend.setting'));
+  await runBulk(ids, t('col.expires'), async (id, p) => {
     await apiJSON(peerPath(id), { method: 'PATCH', body: JSON.stringify({ expires_at }) });
     if (enable && !p.enabled) await apiJSON(peerPath(id, '/enable'), { method: 'POST' });
   });
@@ -914,10 +919,10 @@ function exportCSV() {
 }
 
 async function downloadBackup() {
-  if (!await confirmBox({ title: 'Stáhnout zálohu?', body: 'ZIP obsahuje peers.yaml, tokeny a šifrované tajné klíče. Bez master_secret je nelze dešifrovat, přesto ho ulož na bezpečné místo.', ok: 'Stáhnout' })) return;
+  if (!await confirmBox({ title: t('backup.q'), body: t('backup.body'), ok: t('backup.ok') })) return;
   try {
     const r = await api('/backup');
-    if (!r.ok) throw new Error(`Záloha selhala (${r.status})`);
+    if (!r.ok) throw new Error(t('backup.failed', { n: r.status }));
     download(fileNameFrom(r, 'wgmanage-backup.zip'), await r.blob());
   } catch (e) { if (errText(e)) toast(errText(e), true); }
 }
@@ -925,19 +930,21 @@ async function downloadBackup() {
 // ── Route modes (what the client sends into the tunnel) ───────────────────
 
 async function loadRouteModes() {
-  if (S.routeModes) return S.routeModes;
-  try { S.routeModes = await apiJSON('/route-modes'); } catch { S.routeModes = null; }
+  if (S.routeModes && S.routeModesLang === LANG) return S.routeModes;
+  const lang = LANG;
+  try { S.routeModes = await apiJSON('/route-modes?lang=' + encodeURIComponent(lang)); S.routeModesLang = lang; } catch { S.routeModes = null; }
   return S.routeModes;
 }
 const routeInfo = m => (S.routeModes?.modes || []).find(x => x.mode === m);
-const ROUTES_USED = { split: 'Sítě navíc, které jdou přes VPN', full_lan: 'Soukromé sítě, které přesto jdou přes VPN', custom: 'Sítě, které jdou přes VPN (povinné)' };
+// Modes that take a list of networks, with the label of that field.
+const ROUTES_USED = { split: 'routes.split', full_lan: 'routes.full_lan', custom: 'routes.custom' };
 
 // renderRoutePicker fills a .route-picker container. inherit: the mode the
 // "" option stands for (null = no inherit option, e.g. on the interface).
 async function renderRoutePicker(id, { value = '', inherit = null, allowCustom = true, routes = '', routesNote = '' } = {}) {
   const el = $(id);
   await loadRouteModes();
-  if (!S.routeModes) { el.innerHTML = '<p class="hint">Režimy směrování se nepodařilo načíst.</p>'; return; }
+  if (!S.routeModes) { el.innerHTML = `<p class="hint">${t('routes.load_failed')}</p>`; return; }
   const modes = S.routeModes.modes.filter(m => allowCustom || m.mode !== 'custom');
   if (inherit === null && !value) value = S.routeModes.default;
   el.dataset.inherit = inherit || '';
@@ -945,7 +952,7 @@ async function renderRoutePicker(id, { value = '', inherit = null, allowCustom =
   const opt = (v, label, summary) => `<label class="route-opt"><input type="radio" name="${id}-mode" value="${escHtml(v)}"${v === value ? ' checked' : ''}><span><strong>${escHtml(label)}</strong><small>${escHtml(summary)}</small></span></label>`;
   el.innerHTML = `
     <div class="route-opts">
-      ${inherit !== null ? opt('', 'Podle nastavení interface', 'Teď: ' + (routeInfo(inherit)?.label || inherit) + '. Změní se, když změníš výchozí režim interface.') : ''}
+      ${inherit !== null ? opt('', t('routes.inherit'), t('routes.inherit_now', { mode: routeInfo(inherit)?.label || inherit })) : ''}
       ${modes.map(m => opt(m.mode, m.label, m.summary)).join('')}
     </div>
     <div class="route-details" aria-live="polite"></div>
@@ -963,15 +970,12 @@ function updateRoutePicker(el) {
   const eff = chosen || el.dataset.inherit || S.routeModes?.default;
   const info = routeInfo(eff);
   el.querySelector('.route-details').innerHTML = info
-    ? `<p class="route-details-h">Jak se to bude chovat${chosen ? '' : ' (režim interface)'}:</p><ul>${info.details.map(d => `<li>${escHtml(d)}</li>`).join('')}</ul>` : '';
+    ? `<p class="route-details-h">${t(chosen ? 'routes.behaviour' : 'routes.behaviour_iface')}</p><ul>${info.details.map(d => `<li>${escHtml(d)}</li>`).join('')}</ul>` : '';
   const wrap = el.querySelector('.route-routes-wrap');
   wrap.classList.toggle('hidden', !ROUTES_USED[eff]);
-  el.querySelector('.route-routes-label').textContent = ROUTES_USED[eff] || '';
-  el.querySelector('.route-routes-hint').textContent = (eff === 'custom'
-    ? 'Přesný výčet sítí v CIDR oddělených čárkou. Nic dalšího se nepřidá.'
-    : eff === 'full_lan'
-      ? 'Např. firemní síť 192.168.50.0/24 za serverem. Podsíť VPN a sítě za ostatními peery se přidají samy.'
-      : 'CIDR oddělené čárkou. Podsíť VPN a sítě za ostatními peery (site-to-site) se přidají samy.') + (el.dataset.routesNote ? ' ' + el.dataset.routesNote : '');
+  el.querySelector('.route-routes-label').textContent = ROUTES_USED[eff] ? t(ROUTES_USED[eff]) : '';
+  el.querySelector('.route-routes-hint').textContent = t(eff === 'custom' ? 'routes.hint_custom' : eff === 'full_lan' ? 'routes.hint_full_lan' : 'routes.hint_split')
+    + (el.dataset.routesNote ? ' ' + t(el.dataset.routesNote) : '');
 }
 
 function readRoutePicker(id) {
@@ -993,18 +997,18 @@ function openIfaceEdit() {
   $('iface-edit-dns').value = i.dns || '';
   $('iface-edit-error').textContent = '';
   renderRoutePicker('iface-edit-route', { value: i.route_mode || '', allowCustom: false, routes: i.routes || '',
-    routesNote: 'Platí pro všechny peery tohoto interface v daném režimu.' });
+    routesNote: 'routes.note_iface' });
   openDialog('iface-edit-modal');
 }
 async function saveIfaceEdit(e) {
   e.preventDefault();
   const r = readRoutePicker('iface-edit-route');
   const body = { dns: $('iface-edit-dns').value.trim(), route_mode: r.route_mode, routes: r.routes };
-  const done = busy($('iface-edit-btn-save'), 'Ukládám…');
+  const done = busy($('iface-edit-btn-save'), t('common.saving'));
   try {
     await apiJSON(`/interfaces/${encodeURIComponent(S.iface)}`, { method: 'PATCH', body: JSON.stringify(body) });
     closeDialog('iface-edit-modal');
-    toast('Uloženo. Klienti si musí stáhnout novou konfiguraci.');
+    toast(t('iface.saved'));
     loadInterfaces();
   } catch (err) { $('iface-edit-error').textContent = errText(err); }
   finally { done(); }
@@ -1015,7 +1019,7 @@ async function saveIfaceEdit(e) {
 function openIfaceAdd() {
   ['iface-name', 'iface-port', 'iface-subnet', 'iface-endpoint', 'iface-dns'].forEach(i => $(i).value = '');
   $('iface-error').textContent = '';
-  renderRoutePicker('iface-route', { allowCustom: false, routesNote: 'Platí pro všechny peery tohoto interface v daném režimu.' });
+  renderRoutePicker('iface-route', { allowCustom: false, routesNote: 'routes.note_iface' });
   openDialog('iface-modal');
   $('iface-name').focus();
 }
@@ -1027,13 +1031,13 @@ async function addIface(e) {
     ...readRoutePicker('iface-route'),
   };
   if ($('iface-port').value) body.listen_port = +$('iface-port').value;
-  if (!body.name || !body.subnet || !body.endpoint) { $('iface-error').textContent = 'Název, podsíť a endpoint jsou povinné.'; return; }
-  const done = busy($('iface-btn'), 'Vytvářím…');
+  if (!body.name || !body.subnet || !body.endpoint) { $('iface-error').textContent = t('iface.required'); return; }
+  const done = busy($('iface-btn'), t('iface.creating'));
   try {
     await apiJSON('/interfaces', { method: 'POST', body: JSON.stringify(body) });
     closeDialog('iface-modal');
     S.iface = body.name;
-    toast(`Interface ${body.name} vytvořen.`);
+    toast(t('iface.created', { name: body.name }));
     loadInterfaces();
   } catch (err) { $('iface-error').textContent = errText(err); }
   finally { done(); }
@@ -1041,14 +1045,8 @@ async function addIface(e) {
 
 // ── Audit log ─────────────────────────────────────────────────────────────
 
-const AUDIT_LABEL = {
-  'peer.create': 'peer přidán', 'peer.update': 'peer upraven', 'peer.delete': 'peer smazán',
-  'peer.enable': 'peer zapnut', 'peer.disable': 'peer vypnut', 'peer.rotate_keys': 'nové klíče',
-  'peer.config_export': 'stažena konfigurace', 'peer.send_email': 'odesláno e-mailem', 'peer.send_threema': 'odesláno přes Threema',
-  'token.create': 'vytvořen odkaz', 'token.revoke': 'zneplatněn odkaz',
-  'claim.client_keys': 'vyzvednuto (klíče u klienta)', 'claim.server_keys': 'vyzvednuto (klíče ze serveru)', 'claim.download': 'vyzvednuto (stažení)',
-  'auth.failed': 'neúspěšné přihlášení', 'interface.create': 'vytvořen interface', 'backup.export': 'stažena záloha',
-};
+// Human labels of audit actions: catalog keys "audit.<action>".
+const auditLabel = a => hasT('audit.' + a) ? t('audit.' + a) : '';
 
 async function loadAudit() {
   let data;
@@ -1056,7 +1054,7 @@ async function loadAudit() {
   catch (e) {
     if (e instanceof AuthError) return;
     setConnError(errText(e));
-    if (!S.audit.entries.length) $('audit-body').innerHTML = `<tr><td colspan="6" class="state-cell err"><strong>Audit log se nepodařilo načíst</strong>${escHtml(errText(e))}</td></tr>`;
+    if (!S.audit.entries.length) $('audit-body').innerHTML = `<tr><td colspan="6" class="state-cell err"><strong>${t('audit.load_failed')}</strong>${escHtml(errText(e))}</td></tr>`;
     return;
   }
   S.audit.entries = data.entries || [];
@@ -1070,8 +1068,8 @@ function renderAudit() {
   const st = $('audit-status');
   st.className = 'chain ' + (v.ok ? 'ok' : 'err');
   st.textContent = !S.audit.verify ? '' : v.ok
-    ? `Hash řetězec neporušen · ${v.entries} ${plural(v.entries, 'záznam', 'záznamy', 'záznamů')}`
-    : `Řetězec porušen u záznamu #${v.bad_seq}: ${v.error}`;
+    ? `${t('audit.chain_ok')} · ${tp('audit.n_entries', v.entries)}`
+    : t('audit.chain_bad', { seq: v.bad_seq, error: v.error });
 
   const q = $('audit-search').value.trim().toLowerCase();
   const outcome = $('audit-outcome').value;
@@ -1093,17 +1091,18 @@ function renderAudit() {
       <td class="t-mono t-small" title="${escHtml(e.time)}">${escHtml(fmtDate(e.time))}</td>
       <td>${escHtml(e.actor)}${e.ip ? `<div class="t-mono t-dim t-small">${escHtml(e.ip)}</div>` : ''}</td>
       <td><span class="act">${escHtml(e.action)}</span>${bad ? ` <span class="tag tag-bad">${escHtml(e.outcome)}</span>` : ''}
-        ${AUDIT_LABEL[e.action] ? `<div class="t-dim t-small">${AUDIT_LABEL[e.action]}</div>` : ''}</td>
+        ${auditLabel(e.action) ? `<div class="t-dim t-small">${escHtml(auditLabel(e.action))}</div>` : ''}</td>
       <td>${escHtml(target)}</td>
       <td class="detail">${escHtml(d)}</td>
     </tr>`;
-  }).join('') || `<tr><td colspan="6" class="state-cell"><strong>${S.audit.entries.length ? 'Nic neodpovídá filtru' : 'Zatím žádné záznamy'}</strong></td></tr>`;
+  }).join('') || `<tr><td colspan="6" class="state-cell"><strong>${t(S.audit.entries.length ? 'audit.no_match' : 'audit.empty')}</strong></td></tr>`;
 
   const more = S.audit.entries.length >= S.audit.limit && S.audit.limit < 10000;
-  $('audit-pager').innerHTML = `<span class="range">${list.length ? `${from + 1}–${Math.min(from + size, list.length)} z ${list.length}` : ''} · načteno ${S.audit.entries.length} nejnovějších</span>
-    ${pages > 1 ? `<button class="icon-btn" data-action="audit-page" data-delta="-1" aria-label="Novější"${S.audit.page === 0 ? ' disabled' : ''}><svg><use href="#i-left"/></svg></button>
-    <button class="icon-btn" data-action="audit-page" data-delta="1" aria-label="Starší"${S.audit.page >= pages - 1 ? ' disabled' : ''}><svg><use href="#i-right"/></svg></button>` : ''}
-    ${more ? '<button class="btn btn-ghost btn-sm" data-action="audit-more">Načíst starší</button>' : ''}`;
+  const range = list.length ? t('pager.range', { from: from + 1, to: Math.min(from + size, list.length), total: list.length }) : '';
+  $('audit-pager').innerHTML = `<span class="range">${escHtml(range)} · ${escHtml(t('audit.loaded', { n: S.audit.entries.length }))}</span>
+    ${pages > 1 ? `<button class="icon-btn" data-action="audit-page" data-delta="-1" aria-label="${escHtml(t('audit.newer'))}"${S.audit.page === 0 ? ' disabled' : ''}><svg><use href="#i-left"/></svg></button>
+    <button class="icon-btn" data-action="audit-page" data-delta="1" aria-label="${escHtml(t('audit.older'))}"${S.audit.page >= pages - 1 ? ' disabled' : ''}><svg><use href="#i-right"/></svg></button>` : ''}
+    ${more ? `<button class="btn btn-ghost btn-sm" data-action="audit-more">${t('audit.load_older')}</button>` : ''}`;
 }
 
 // ── Event wiring ──────────────────────────────────────────────────────────
@@ -1144,8 +1143,31 @@ const actions = {
 
 const typing = t => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
+// setLanguage switches the UI language and redraws what is on screen.
+function setLanguage(lang) {
+  setLang(lang);
+  initFormats();
+  applyI18n(document);
+  renderIfaceTabs();
+  renderPeers();
+  if ($('peer-drawer').open) renderDrawer();
+  if (S.view === 'audit') renderAudit();
+  renderRefreshState();
+  loadRouteModes().then(() => {
+    renderIfaceHead();
+    document.querySelectorAll('dialog[open] .route-picker').forEach(el => {
+      const cur = readRoutePicker(el.id);
+      renderRoutePicker(el.id, { value: cur.route_mode, routes: cur.routes,
+        inherit: el.dataset.inherit || (el.id === 'iface-route' || el.id === 'iface-edit-route' ? null : ''),
+        allowCustom: !el.id.startsWith('iface'), routesNote: el.dataset.routesNote });
+    });
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   applyTheme();
+  initLanguageSelects();
+  applyI18n(document);
 
   document.addEventListener('click', e => {
     const chip = e.target.closest('.chip[data-days]');
@@ -1178,6 +1200,8 @@ document.addEventListener('DOMContentLoaded', () => {
       S.pageSize = +t.value; S.page = 0; setPref('pageSize', S.pageSize); renderPeers();
     } else if (t.id === 'audit-outcome' || t.id === 'audit-kind') {
       S.audit.page = 0; renderAudit();
+    } else if (t.classList.contains('lang-select')) {
+      setLanguage(t.value);
     }
   });
 

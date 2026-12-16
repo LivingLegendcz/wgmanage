@@ -387,3 +387,7 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
 .route-details li { margin: 2px 0; }
 .route-routes-wrap { margin-top: 8px; }
 .iface-head #iface-edit-btn { margin-left: auto; align-self: flex-start; }
+
+/* Language switcher (top bar and login box). */
+.lang-select { min-height: 28px; padding: 2px 24px 2px 8px; font-size: 12.5px; }
+.login-lang { display: flex; justify-content: flex-end; margin-top: 14px; }

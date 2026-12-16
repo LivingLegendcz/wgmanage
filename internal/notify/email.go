@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/LivingLegendcz/wgmanage/internal/i18n"
 	"github.com/wneessen/go-mail"
 )
 
@@ -69,19 +70,20 @@ func (e *EmailNotifier) Send(ctx context.Context, msg Message) error {
 	if err := m.To(msg.Recipient); err != nil {
 		return fmt.Errorf("email to: %w", err)
 	}
-	m.Subject("WireGuard VPN – konfigurace pro " + msg.PeerName)
+	l := i18n.Or(msg.Lang)
+	m.Subject(i18n.T(l, "msg.email.subject", msg.PeerName))
 
-	body := fmt.Sprintf("Dobrý den,\n\nje pro vás připravena WireGuard konfigurace pro zařízení: %s\n", msg.PeerName)
+	body := i18n.T(l, "msg.email.intro", msg.PeerName)
 	if msg.ClaimURL != "" {
-		body += fmt.Sprintf("\nKonfiguraci si stáhněte nebo naskenujte QR kód na jednorázovém odkazu:\n%s\n", msg.ClaimURL)
-		if exp := expiryText(msg.ExpiresAt); exp != "" {
-			body += fmt.Sprintf("(platnost do %s, odkaz lze otevřít jen jednou)\n", exp)
+		body += i18n.T(l, "msg.email.link", msg.ClaimURL)
+		if exp := expiryText(l, msg.ExpiresAt); exp != "" {
+			body += i18n.T(l, "msg.email.valid", exp)
 		}
 	}
 	if len(msg.Config) > 0 {
-		body += "\nKonfigurace je také v příloze. Po importu e-mail smažte, obsahuje privátní klíč.\n"
+		body += i18n.T(l, "msg.email.attached")
 	}
-	body += "\nKonfiguraci importujte do aplikace WireGuard.\n"
+	body += i18n.T(l, "msg.email.import")
 	m.SetBodyString(mail.TypeTextPlain, body)
 
 	if len(msg.Config) > 0 {

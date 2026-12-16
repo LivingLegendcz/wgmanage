@@ -26,12 +26,12 @@ cover:
 	go test -race -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
-# End-to-end test v jednorázovém QEMU virtuálu (hostitel se nemění)
+# End-to-end test in a throwaway QEMU VM (the host is not changed)
 e2e-vm:
 	test/e2e/run-vm.sh
 
-# End-to-end test přímo na tomto stroji — MĚNÍ SYSTÉM (make install, wg0, netns);
-# jen pro testovací VM / CI runner
+# End-to-end test directly on this machine — CHANGES THE SYSTEM (make install, wg0, netns);
+# only for a test VM / CI runner
 e2e: build
 	sudo test/e2e/e2e.sh $(CURDIR)
 
@@ -63,18 +63,18 @@ install: build
 	chmod 700 /etc/wireguard
 	for f in /etc/wireguard/*.conf; do [ -e "$$f" ] && chown root:root "$$f" && chmod 600 "$$f"; done; true
 	# Existing installation: convert wg-quick configs (backup is kept)
-	/usr/local/bin/$(BINARY) interface setup 2>/dev/null || echo "ℹ wgmanage interface setup přeskočen (nová instalace nebo chybí config) — spusť ho po konfiguraci"
+	/usr/local/bin/$(BINARY) interface setup 2>/dev/null || echo "ℹ wgmanage interface setup skipped (new install or no config yet) — run it after configuring"
 	# systemd
 	install -Dm644 wgmanage.service /etc/systemd/system/wgmanage.service
 	systemctl daemon-reload
 	@echo ""
-	@echo "✓ Instalace dokončena!"
+	@echo "✓ Installation complete!"
 	@echo ""
-	@echo "Další kroky:"
-	@echo "  1. Vygeneruj master_secret:  wgmanage apikey generate-secret"
-	@echo "  2. Vygeneruj API klíč:       wgmanage apikey generate"
-	@echo "  3. Uprav config:             /etc/wgmanage/config.toml (api_key i master_secret jsou povinné)"
-	@echo "  4. Spusť:                    systemctl enable --now wgmanage"
+	@echo "Next steps:"
+	@echo "  1. Generate master_secret:   wgmanage apikey generate-secret"
+	@echo "  2. Generate an API key:      wgmanage apikey generate"
+	@echo "  3. Edit the config:          /etc/wgmanage/config.toml (api_key and master_secret are required)"
+	@echo "  4. Start:                    systemctl enable --now wgmanage"
 	@echo "  5. wg-quick konfigurace:     wgmanage interface setup && systemctl restart wg-quick@wg0"
 	@echo "  Upgrade: viz README, sekce UPGRADING"
 
@@ -88,7 +88,7 @@ uninstall:
 	if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && semodule -l | grep -qx wgmanage; then \
 		semodule -r wgmanage && { restorecon -R /var/lib/wgmanage 2>/dev/null || true; }; \
 	fi
-	@echo "✓ wgmanage odinstalován (data v /var/lib/wgmanage zachována)"
+	@echo "✓ wgmanage uninstalled (data in /var/lib/wgmanage kept)"
 
 clean:
 	rm -rf $(BUILD_DIR)
