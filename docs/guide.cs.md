@@ -403,10 +403,14 @@ Takové peery nejde poslat e-mailem/Threemou s přiloženou konfigurací (server
 ### Peer s vlastním klíčem
 
 Zařízení, které si klíče vytvoří samo (router, firemní notebook: `wg genkey | tee priv | wg pubkey`), se přidá jen
-s veřejným klíčem: ve web UI v okně *Přidat peera* pod *Vlastní veřejný klíč*, v CLI `peer add --public-key …`, přes API
+s veřejným klíčem: ve web UI v panelu *Přidat peera* pod *Vlastní veřejný klíč*, v CLI `peer add --public-key …`, přes API
 `POST …/peers` s `"public_key"`. Server uloží jen PSK. Konfiguraci pak vydá jako šablonu (web UI *Šablona .conf*,
 `wgmanage peer template`, `GET …/config`): je kompletní kromě řádku `PrivateKey`, kde je zástupný text
 `<PASTE-THE-DEVICE-PRIVATE-KEY-HERE>`. Dokud ho uživatel nenahradí, `wg-quick` konfiguraci odmítne.
+
+Pro ruční zadání do zařízení (např. routeru UniFi) není soubor potřeba: web UI ukáže hodnoty hned po přidání peera
+a později v *Detailu* pod *Ukázat hodnoty*, každou s tlačítkem na kopírování. Předsdílený klíč je skrytý, dokud na něj
+neklikneš. Každé otevření se zapíše do audit logu jako `peer.config_export`.
 
 ### Překrývající se AllowedIPs
 

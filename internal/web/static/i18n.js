@@ -61,7 +61,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', other: '{n} peers' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Subnet', 'meta.address': 'Server address',
-    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Server key', 'meta.copy_key': 'Copy the whole key',
+    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Server public key', 'meta.copy_key': 'Copy the whole key',
 
     'stat.show': 'Show in the list', 'stat.peers': 'Peers', 'stat.online': 'Online now', 'stat.active': '{n} active',
     'stat.traffic': 'Total traffic ↓ / ↑', 'stat.addresses': 'Addresses in use', 'stat.subnet_usage': 'Subnet usage',
@@ -128,6 +128,12 @@ const I18N = {
     'tok.revoked': 'Link revoked.',
     'conf.template_downloaded': 'Template downloaded. The user fills in their private key (the PrivateKey line).',
     'conf.downloaded': 'Configuration downloaded. It contains the private key, handle it with care.',
+
+    'man.title': 'Manual setup',
+    'man.lead': 'Copy these values into the device (for example a UniFi router). The private key stays in the device, the server does not know it.',
+    'man.hint': 'Values to type into the device by hand, no file needed.', 'man.open': 'Show the values',
+    'man.server': 'Server', 'man.psk': 'Preshared key', 'man.networks': 'Networks through the VPN (Allowed IPs)',
+    'man.show': 'Show', 'man.hide': 'Hide',
 
     'add.title': 'New peer', 'add.on_iface': 'on {iface}', 'add.adding': 'Adding…',
     'add.added': 'Peer {name} added ({ip}).',
@@ -257,7 +263,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', few: '{n} peery', many: '{n} peeru', other: '{n} peerů' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Podsíť', 'meta.address': 'Adresa serveru',
-    'meta.dns': 'DNS', 'meta.routing': 'Směrování', 'meta.server_key': 'Klíč serveru', 'meta.copy_key': 'Kopírovat celý klíč',
+    'meta.dns': 'DNS', 'meta.routing': 'Směrování', 'meta.server_key': 'Veřejný klíč serveru', 'meta.copy_key': 'Kopírovat celý klíč',
 
     'stat.show': 'Zobrazit v seznamu', 'stat.peers': 'Peerů', 'stat.online': 'Online teď', 'stat.active': '{n} aktivních',
     'stat.traffic': 'Přenos celkem ↓ / ↑', 'stat.addresses': 'Obsazené adresy', 'stat.subnet_usage': 'Obsazenost podsítě',
@@ -324,6 +330,12 @@ const I18N = {
     'tok.revoked': 'Odkaz zneplatněn.',
     'conf.template_downloaded': 'Šablona stažena. Uživatel do ní doplní svůj privátní klíč (řádek PrivateKey).',
     'conf.downloaded': 'Konfigurace stažena. Obsahuje privátní klíč, zacházej s ní opatrně.',
+
+    'man.title': 'Ruční nastavení',
+    'man.lead': 'Zkopíruj tyto hodnoty do zařízení (například do routeru UniFi). Privátní klíč zůstává v zařízení, server ho nezná.',
+    'man.hint': 'Hodnoty pro ruční zadání do zařízení, bez stahování souboru.', 'man.open': 'Ukázat hodnoty',
+    'man.server': 'Server', 'man.psk': 'Předsdílený klíč', 'man.networks': 'Sítě přes VPN (Allowed IPs)',
+    'man.show': 'Ukázat', 'man.hide': 'Skrýt',
 
     'add.title': 'Nový peer', 'add.on_iface': 'na {iface}', 'add.adding': 'Přidávám…',
     'add.added': 'Peer {name} přidán ({ip}).',
@@ -453,7 +465,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', few: '{n} peery', many: '{n} peerów', other: '{n} peera' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Podsieć', 'meta.address': 'Adres serwera',
-    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Klucz serwera', 'meta.copy_key': 'Kopiuj cały klucz',
+    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Klucz publiczny serwera', 'meta.copy_key': 'Kopiuj cały klucz',
 
     'stat.show': 'Pokaż na liście', 'stat.peers': 'Peery', 'stat.online': 'Teraz online', 'stat.active': 'aktywne: {n}',
     'stat.traffic': 'Łączny transfer ↓ / ↑', 'stat.addresses': 'Zajęte adresy', 'stat.subnet_usage': 'Zajętość podsieci',
@@ -520,6 +532,12 @@ const I18N = {
     'tok.revoked': 'Link unieważniony.',
     'conf.template_downloaded': 'Pobrano szablon. Użytkownik uzupełni w nim swój klucz prywatny (wiersz PrivateKey).',
     'conf.downloaded': 'Pobrano konfigurację. Zawiera klucz prywatny, obchodź się z nią ostrożnie.',
+
+    'man.title': 'Konfiguracja ręczna',
+    'man.lead': 'Skopiuj te wartości do urządzenia (na przykład routera UniFi). Klucz prywatny zostaje w urządzeniu, serwer go nie zna.',
+    'man.hint': 'Wartości do ręcznego wpisania w urządzeniu, bez pobierania pliku.', 'man.open': 'Pokaż wartości',
+    'man.server': 'Serwer', 'man.psk': 'Klucz współdzielony (PSK)', 'man.networks': 'Sieci przez VPN (Allowed IPs)',
+    'man.show': 'Pokaż', 'man.hide': 'Ukryj',
 
     'add.title': 'Nowy peer', 'add.on_iface': 'na {iface}', 'add.adding': 'Dodawanie…',
     'add.added': 'Dodano peera {name} ({ip}).',
@@ -649,7 +667,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', other: '{n} peers' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Puerto', 'meta.subnet': 'Subred', 'meta.address': 'Dirección del servidor',
-    'meta.dns': 'DNS', 'meta.routing': 'Enrutamiento', 'meta.server_key': 'Clave del servidor', 'meta.copy_key': 'Copiar la clave completa',
+    'meta.dns': 'DNS', 'meta.routing': 'Enrutamiento', 'meta.server_key': 'Clave pública del servidor', 'meta.copy_key': 'Copiar la clave completa',
 
     'stat.show': 'Mostrar en la lista', 'stat.peers': 'Peers', 'stat.online': 'En línea ahora', 'stat.active': '{n} activos',
     'stat.traffic': 'Tráfico total ↓ / ↑', 'stat.addresses': 'Direcciones ocupadas', 'stat.subnet_usage': 'Ocupación de la subred',
@@ -716,6 +734,12 @@ const I18N = {
     'tok.revoked': 'Enlace revocado.',
     'conf.template_downloaded': 'Plantilla descargada. El usuario añadirá su clave privada (línea PrivateKey).',
     'conf.downloaded': 'Configuración descargada. Contiene la clave privada, trátela con cuidado.',
+
+    'man.title': 'Configuración manual',
+    'man.lead': 'Copia estos valores en el dispositivo (por ejemplo, un router UniFi). La clave privada se queda en el dispositivo, el servidor no la conoce.',
+    'man.hint': 'Valores para introducir a mano en el dispositivo, sin descargar ningún archivo.', 'man.open': 'Mostrar los valores',
+    'man.server': 'Servidor', 'man.psk': 'Clave precompartida', 'man.networks': 'Redes a través de la VPN (Allowed IPs)',
+    'man.show': 'Mostrar', 'man.hide': 'Ocultar',
 
     'add.title': 'Nuevo peer', 'add.on_iface': 'en {iface}', 'add.adding': 'Añadiendo…',
     'add.added': 'Peer {name} añadido ({ip}).',
@@ -912,6 +936,12 @@ const I18N = {
     'tok.revoked': '链接已撤销。',
     'conf.template_downloaded': '模板已下载。用户需要在其中填入自己的私钥（PrivateKey 行）。',
     'conf.downloaded': '配置已下载。其中包含私钥，请妥善保管。',
+
+    'man.title': '手动配置',
+    'man.lead': '将这些值复制到设备中（例如 UniFi 路由器）。私钥保留在设备中，服务器不知道私钥。',
+    'man.hint': '用于在设备中手动输入的值，无需下载文件。', 'man.open': '显示这些值',
+    'man.server': '服务器', 'man.psk': '预共享密钥', 'man.networks': '经由 VPN 的网络（Allowed IPs）',
+    'man.show': '显示', 'man.hide': '隐藏',
 
     'add.title': '新建 peer', 'add.on_iface': '于 {iface}', 'add.adding': '正在添加…',
     'add.added': 'Peer {name} 已添加（{ip}）。',

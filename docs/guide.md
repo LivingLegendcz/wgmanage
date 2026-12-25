@@ -405,11 +405,15 @@ Such peers cannot be sent by e-mail/Threema with the config attached (the server
 ### Peers with their own key
 
 A device that creates its keys itself (a router, a company laptop: `wg genkey | tee priv | wg pubkey`) is added with
-just its public key: in the web UI in the *Add peer* dialog under *Own public key*, in the CLI with `peer add --public-key …`,
+just its public key: in the web UI in the *Add peer* panel under *Own public key*, in the CLI with `peer add --public-key …`,
 through the API with `POST …/peers` and `"public_key"`. The server stores only the PSK. It then issues the config as a
 template (web UI *.conf template*, `wgmanage peer template`, `GET …/config`): it is complete except for the `PrivateKey`
 line, which holds the placeholder
 `<PASTE-THE-DEVICE-PRIVATE-KEY-HERE>`. Until the user replaces it, `wg-quick` refuses the config.
+
+To type the values into the device by hand (e.g. a UniFi router), no file is needed: the web UI shows them right after
+the peer is added and later in *Detail* under *Show the values*, each with a copy button. The preshared key is hidden
+until you click. Every opening is written to the audit log as `peer.config_export`.
 
 ### Overlapping AllowedIPs
 
