@@ -328,9 +328,9 @@ DELETE /api/v1/interfaces/{iface}/services/{id}
 
 # Peers
 GET    /api/v1/interfaces/{iface}/peers
-POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta; route_mode, routes)
+POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta; route_mode, routes, dns)
 GET    /api/v1/interfaces/{iface}/peers/{id}
-PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, device
+PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, dns (null = podle interface), device
 DELETE /api/v1/interfaces/{iface}/peers/{id}
 POST   /api/v1/interfaces/{iface}/peers/{id}/enable
 POST   /api/v1/interfaces/{iface}/peers/{id}/disable
@@ -366,9 +366,8 @@ Přístupný na `https://10.10.0.1` (přes VPN tunel). Přihlášení přes API 
 | Funkce | Popis |
 |---|---|
 | Tabulka peerů | Live status online/offline, platnost, RX/TX, indikátor klíče 🔑/⚠ |
-| Přidat peera | Jméno, poznámka, platnost, režim směrování s vysvětlením chování |
-| Nastavení klientů | DNS a výchozí směrování interface |
-| Editovat peera | Přejmenovat, upravit poznámku, změnit platnost, rotovat klíče |
+| Přidat peera | Jméno, poznámka, platnost, režim směrování s vysvětlením chování, DNS |
+| Editovat peera | Přejmenovat, upravit poznámku, změnit platnost, směrování a DNS (zařízení pak potřebuje novou konfiguraci), rotovat klíče |
 | 🔗 Odkaz | Jednorázový HTTPS claim link (24h) — klíče si uživatel vygeneruje v prohlížeči, pak naskenuje QR nebo stáhne `.conf` |
 | Audit log | Záložka se všemi změnami a stavem hash řetězce |
 | 📧 Email | Odeslat claim link na e-mail (`.conf` + QR jen s `attach_config = true`) |
@@ -391,7 +390,7 @@ Překlady jsou v `internal/web/static/i18n.js` (web UI) a `internal/i18n/` (serv
 ## Směrování provozu klienta (route mode)
 
 Režim určuje řádek `AllowedIPs` v konfiguraci klienta, tedy co klient posílá do tunelu. Na serveru se nic nemění.
-Výchozí režim se nastaví u interface (web UI: „Nastavení klientů“), každý peer ho může přepsat.
+Výchozí režim se nastaví u interface (při jeho vytvoření, později přes API), každý peer ho může přepsat.
 Změna platí pro nově stažené konfigurace: kdo už `.conf` má, musí si stáhnout novou.
 
 | Režim | AllowedIPs | Chování |

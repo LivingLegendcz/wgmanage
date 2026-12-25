@@ -330,9 +330,9 @@ DELETE /api/v1/interfaces/{iface}/services/{id}
 
 # Peers
 GET    /api/v1/interfaces/{iface}/peers
-POST   /api/v1/interfaces/{iface}/peers            # add (auto IP, auto keys; with "public_key" = client's own key; route_mode, routes)
+POST   /api/v1/interfaces/{iface}/peers            # add (auto IP, auto keys; with "public_key" = client's own key; route_mode, routes, dns)
 GET    /api/v1/interfaces/{iface}/peers/{id}
-PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, device
+PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, dns (null = the interface's), device
 DELETE /api/v1/interfaces/{iface}/peers/{id}
 POST   /api/v1/interfaces/{iface}/peers/{id}/enable
 POST   /api/v1/interfaces/{iface}/peers/{id}/disable
@@ -368,9 +368,8 @@ Available at `https://10.10.0.1` (through the VPN tunnel). Sign in with the API 
 | Feature | Description |
 |---|---|
 | Peer table | Live online/offline status, validity, RX/TX, key indicator |
-| Add peer | Name, notes, validity, route mode with an explanation of its behaviour |
-| Client settings | DNS and the interface's default routing |
-| Edit peer | Rename, edit notes, change validity, rotate keys |
+| Add peer | Name, notes, validity, route mode with an explanation of its behaviour, DNS |
+| Edit peer | Rename, edit notes, change validity, route mode and DNS (the device then needs a new configuration), rotate keys |
 | Link | One-time HTTPS claim link (24 h) — the user generates the keys in the browser, then scans the QR code or downloads the `.conf` |
 | Audit log | Tab with all changes and the state of the hash chain |
 | E-mail | Send the claim link by e-mail (`.conf` + QR only with `attach_config = true`) |
@@ -393,7 +392,7 @@ Translations live in `internal/web/static/i18n.js` (web UI) and `internal/i18n/`
 ## Client traffic routing (route mode)
 
 The mode decides the `AllowedIPs` line in the client config, i.e. what the client sends into the tunnel. Nothing changes on the server.
-The default mode is set on the interface (web UI: "Client settings"), each peer can override it.
+The default mode is set on the interface (when creating it, or later with the API), each peer can override it.
 A change applies to newly downloaded configs: anyone who already has a `.conf` must download a new one.
 
 | Mode | AllowedIPs | Behaviour |

@@ -190,6 +190,8 @@ type addPeerRequest struct {
 	// ("" = interface default), see model.RouteMode.
 	RouteMode string `json:"route_mode,omitempty"`
 	Routes    string `json:"routes,omitempty"`
+	// DNS for the client config; missing = the interface's, "" = none.
+	DNS *string `json:"dns,omitempty"`
 	// Device is what the peer is (model.DeviceTypes).
 	Device string `json:"device,omitempty"`
 }
@@ -224,6 +226,12 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 	if err := model.ValidateDeviceType(req.Device); err != nil {
 		jsonError(w, err, http.StatusBadRequest)
 		return
+	}
+	if req.DNS != nil {
+		if err := validate.DNS(*req.DNS); err != nil {
+			jsonError(w, err, http.StatusBadRequest)
+			return
+		}
 	}
 	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
 		jsonError(w, fmt.Errorf("expires_at must be in the future"), http.StatusBadRequest)
@@ -279,6 +287,7 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 		KeyOrigin: keyOrigin,
 		RouteMode: req.RouteMode,
 		Routes:    routes,
+		DNS:       req.DNS,
 		Device:    req.Device,
 	}
 
@@ -333,7 +342,9 @@ type patchPeerRequest struct {
 	// RouteMode "" = inherit from the interface.
 	RouteMode *string `json:"route_mode,omitempty"`
 	Routes    *string `json:"routes,omitempty"`
-	Device    *string `json:"device,omitempty"`
+	// DNS: missing = keep, null = the interface's, "" = none.
+	DNS    json.RawMessage `json:"dns,omitempty"`
+	Device *string         `json:"device,omitempty"`
 }
 
 func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
@@ -365,6 +376,19 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		expiresAt = &t
+	}
+	var dns *string
+	if req.DNS != nil {
+		if err := json.Unmarshal(req.DNS, &dns); err != nil {
+			jsonError(w, fmt.Errorf("dns must be a string or null"), http.StatusBadRequest)
+			return
+		}
+		if dns != nil {
+			if err := validate.DNS(*dns); err != nil {
+				jsonError(w, err, http.StatusBadRequest)
+				return
+			}
+		}
 	}
 	if req.RouteMode != nil {
 		if err := model.ValidateRouteMode(*req.RouteMode); err != nil {
@@ -409,6 +433,9 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Routes != nil {
 			p.Routes = *req.Routes
+		}
+		if req.DNS != nil {
+			p.DNS = dns
 		}
 		if model.RouteMode(p.RouteMode) == model.RouteCustom && p.Routes == "" {
 			return errCustomNoRoutes

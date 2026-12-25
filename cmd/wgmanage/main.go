@@ -422,6 +422,10 @@ func peerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			dns, err := cliDNS(cmd)
+			if err != nil {
+				return err
+			}
 			d, err := loadDeps()
 			if err != nil {
 				return err
@@ -467,6 +471,7 @@ func peerCmd() *cobra.Command {
 				KeyOrigin: keyOrigin,
 				RouteMode: routeMode,
 				Routes:    routes,
+				DNS:       dns,
 			}
 			if err := d.secrets.Set(peer.ID, &model.Secret{PrivateKey: kp.PrivateKey, PresharedKey: kp.PresharedKey}); err != nil {
 				return err
@@ -514,6 +519,19 @@ func peerCmd() *cobra.Command {
 func addRouteFlags(c *cobra.Command) {
 	c.Flags().String("route-mode", "", "What the client sends into the VPN: full, full_nokill, full_lan, split, custom (empty = interface default). Explained by: wgmanage peer route-modes")
 	c.Flags().String("routes", "", "Extra networks (CIDR, comma separated) for split/full_lan, or the full list for custom")
+	c.Flags().String("dns", "", "DNS servers for the client (comma separated), \"\" = none. Not given = the interface's")
+}
+
+// cliDNS returns the --dns flag, nil when it was not given.
+func cliDNS(cmd *cobra.Command) (*string, error) {
+	if !cmd.Flags().Changed("dns") {
+		return nil, nil
+	}
+	dns, _ := cmd.Flags().GetString("dns")
+	if err := validate.DNS(dns); err != nil {
+		return nil, fmt.Errorf("--dns: %w", err)
+	}
+	return &dns, nil
 }
 
 // cliRoutes validates a route mode and routes from the command line.
@@ -726,6 +744,10 @@ func peerPatchCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("--routes: %w", err)
 			}
+			dns, err := cliDNS(cmd)
+			if err != nil {
+				return err
+			}
 			d, err := loadDeps()
 			if err != nil {
 				return err
@@ -743,6 +765,9 @@ func peerPatchCmd() *cobra.Command {
 				}
 				if cmd.Flags().Changed("routes") {
 					p.Routes = routes
+				}
+				if dns != nil {
+					p.DNS = dns
 				}
 				if model.RouteMode(p.RouteMode) == model.RouteCustom && p.Routes == "" {
 					return fmt.Errorf("--route-mode custom needs at least one network in --routes")
@@ -764,6 +789,9 @@ func peerPatchCmd() *cobra.Command {
 			}
 			if cmd.Flags().Changed("routes") {
 				details["routes"] = routes
+			}
+			if dns != nil {
+				details["dns"] = *dns
 			}
 			d.audit("peer.update", iface, peerID, "", details)
 			// The peer name appears as a comment in the peers file.

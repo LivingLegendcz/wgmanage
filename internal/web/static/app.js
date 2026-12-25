@@ -567,6 +567,7 @@ function renderDrawer() {
       <dl class="kv">
         <dt>${t('d.tunnel_address')}</dt><dd class="t-mono">${escHtml(p.allowed_ips)}</dd>
         <dt>${t('meta.routing')}</dt><dd>${escHtml(routeLabel(p.route_mode || S.ifaces[S.iface]?.route_mode))}${p.route_mode ? '' : ` <span class="muted">${t('d.by_iface')}</span>`}${p.routes ? `<br><span class="t-mono t-small">${escHtml(p.routes)}</span>` : ''}</dd>
+        <dt>${t('meta.dns')}</dt><dd>${peerDns(p) ? `<span class="t-mono">${escHtml(peerDns(p))}</span>${p.dns === undefined ? ` <span class="muted">${t('d.by_iface')}</span>` : ''}` : '<span class="muted">—</span>'}</dd>
         <dt>${t('col.expires')}</dt><dd>${p.expires_at ? escHtml(fmtDate(p.expires_at)) + ' · ' + expiryHtml(p) : `<span class="exp-none">${t('exp.none')}</span>`}</dd>
         <dt>${t('col.key')}</dt><dd>${keyTag(p)}</dd>
         <dt>${t('d.public_key')}</dt><dd class="key"><code>${escHtml(p.public_key)}</code><button class="icon-btn" data-action="copy-text" data-text="${escHtml(p.public_key)}" aria-label="${escHtml(t('d.copy_public_key'))}"><svg><use href="#i-copy"/></svg></button></dd>
@@ -648,6 +649,8 @@ function openAdd() {
   ['new-peer-name', 'new-peer-notes', 'new-peer-expires', 'new-peer-pubkey'].forEach(i => $(i).value = '');
   $('add-iface').textContent = t('add.on_iface', { iface: S.iface });
   $('add-peer-error').textContent = '';
+  delete $('new-peer-dns').dataset.edited;
+  suggestDns(S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full');
   renderRoutePicker('new-peer-route', { inherit: S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full' });
   toggleAddLink();
   openDialog('add-peer-sheet').querySelector('.sheet-body').scrollTop = 0;
@@ -660,7 +663,7 @@ async function addPeer(e) {
   e.preventDefault();
   const name = $('new-peer-name').value.trim();
   if (!name) { $('add-peer-error').textContent = t('form.name_required'); $('new-peer-name').focus(); return; }
-  const body = { name, notes: $('new-peer-notes').value.trim() };
+  const body = { name, notes: $('new-peer-notes').value.trim(), dns: dnsList($('new-peer-dns')).join(', ') };
   const exp = $('new-peer-expires').value;
   if (exp) body.expires_at = new Date(exp).toISOString();
   const pub = $('new-peer-pubkey').value.trim();
@@ -728,6 +731,8 @@ function revealManual(btn) {
   btn.textContent = t(show ? 'man.hide' : 'man.show');
 }
 
+const peerDns = p => p.dns ?? S.ifaces[S.iface]?.dns ?? '';
+
 function openEdit(id) {
   const p = S.byId.get(id);
   if (!p) return;
@@ -736,6 +741,8 @@ function openEdit(id) {
   $('edit-peer-notes').value = p.notes || '';
   $('edit-peer-expires').value = p.expires_at ? toLocalInput(new Date(p.expires_at)) : '';
   $('edit-peer-error').textContent = '';
+  delete $('edit-peer-dns').dataset.edited;
+  setDns($('edit-peer-dns'), peerDns(p));
   renderRoutePicker('edit-peer-route', { value: p.route_mode || '', routes: p.routes || '',
     inherit: S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full' });
   openDialog('edit-peer-modal');
@@ -749,15 +756,25 @@ async function savePeer(e) {
   if (!name) { $('edit-peer-error').textContent = t('form.name_required'); return; }
   const exp = $('edit-peer-expires').value;
   const body = { name, notes: $('edit-peer-notes').value, expires_at: exp ? new Date(exp).toISOString() : null, ...readRoutePicker('edit-peer-route') };
+  // Untouched = the peer keeps following the interface.
+  if ($('edit-peer-dns').dataset.edited) body.dns = dnsList($('edit-peer-dns')).join(', ');
   const done = busy($('edit-peer-btn'), t('common.saving'));
   try {
-    await apiJSON(peerPath(id), { method: 'PATCH', body: JSON.stringify(body) });
+    const old = S.byId.get(id);
+    const now = await apiJSON(peerPath(id), { method: 'PATCH', body: JSON.stringify(body) });
     closeDialog('edit-peer-modal');
     toast(t('common.saved'));
     await loadPeers();
     if (S.drawerId === id && $('peer-drawer').open) renderDrawer();
+    // These live only in the device's configuration, saving here is not enough.
+    const conf = p => [p.route_mode || '', p.routes || '', peerDns(p)].join('|');
+    if (old && conf(old) !== conf(now)) needsConfig(id, name);
   } catch (err) { $('edit-peer-error').textContent = errText(err); }
   finally { done(); }
+}
+
+async function needsConfig(id, name) {
+  if (await confirmBox({ title: t('newconf.title', { name }), body: t('newconf.body'), ok: t('newconf.ok') })) openDrawer(id);
 }
 
 function applyPreset(chip) {
@@ -1039,6 +1056,7 @@ function updateRoutePicker(el) {
   el.querySelector('.route-routes-label').textContent = ROUTES_USED[eff] ? t(ROUTES_USED[eff]) : '';
   el.querySelector('.route-routes-hint').textContent = t(eff === 'custom' ? 'routes.hint_custom' : eff === 'full_lan' ? 'routes.hint_full_lan' : 'routes.hint_split')
     + (el.dataset.routesNote ? ' ' + t(el.dataset.routesNote) : '');
+  if (el.id === 'new-peer-route') suggestDns(eff);
 }
 
 function readRoutePicker(id) {
@@ -1053,28 +1071,31 @@ function routeLabel(mode) {
   return i ? i.label : (mode || '');
 }
 
-function openIfaceEdit() {
-  const i = S.ifaces[S.iface];
-  if (!i) return;
-  $('iface-edit-name').textContent = i.name;
-  $('iface-edit-dns').value = i.dns || '';
-  $('iface-edit-error').textContent = '';
-  renderRoutePicker('iface-edit-route', { value: i.route_mode || '', allowCustom: false, routes: i.routes || '',
-    routesNote: 'routes.note_iface' });
-  openDialog('iface-edit-modal');
+// ── DNS of a peer ─────────────────────────────────────────────────────────
+
+const PUBLIC_DNS = '9.9.9.9, 1.1.1.1';
+const dnsList = el => el.value.split(/[\s,;]+/).filter(Boolean);
+
+function setDns(el, value) {
+  el.value = value;
+  document.querySelectorAll(`[data-dns-for="${el.id}"] .chip`).forEach(c => c.setAttribute('aria-pressed', dnsList(el).includes(c.dataset.dns)));
 }
-async function saveIfaceEdit(e) {
-  e.preventDefault();
-  const r = readRoutePicker('iface-edit-route');
-  const body = { dns: $('iface-edit-dns').value.trim(), route_mode: r.route_mode, routes: r.routes };
-  const done = busy($('iface-edit-btn-save'), t('common.saving'));
-  try {
-    await apiJSON(`/interfaces/${encodeURIComponent(S.iface)}`, { method: 'PATCH', body: JSON.stringify(body) });
-    closeDialog('iface-edit-modal');
-    toast(t('iface.saved'));
-    loadInterfaces();
-  } catch (err) { $('iface-edit-error').textContent = errText(err); }
-  finally { done(); }
+
+// suggestDns fills in the DNS of a new peer until somebody edits the field:
+// the interface's, or public servers when all traffic goes into the VPN. With
+// only some networks in the VPN it stays empty, so that the device keeps
+// using the DNS of the network it is in.
+function suggestDns(mode) {
+  const el = $('new-peer-dns');
+  if (el.dataset.edited) return;
+  setDns(el, S.ifaces[S.iface]?.dns || (['full', 'full_nokill', 'full_lan'].includes(mode) ? PUBLIC_DNS : ''));
+}
+
+function toggleDns(chip) {
+  const el = $(chip.closest('[data-dns-for]').dataset.dnsFor);
+  const list = dnsList(el), ip = chip.dataset.dns;
+  el.dataset.edited = '1';
+  setDns(el, (list.includes(ip) ? list.filter(x => x !== ip) : [...list, ip]).join(', '));
 }
 
 // ── New interface ─────────────────────────────────────────────────────────
@@ -1390,7 +1411,6 @@ const actions = {
   'net-check': el => checkNow(el),
   'copy-fix': el => copyText(el.parentElement.querySelector('pre').textContent, el),
   'open-iface-add': () => openIfaceAdd(),
-  'open-iface-edit': () => openIfaceEdit(),
   'open-detail': el => openDetail(el.dataset.id),
   'open-manual': el => openManual(el.dataset.id),
   'manual-copy': el => copyText(manual[+el.dataset.i].value, el),
@@ -1430,7 +1450,7 @@ function setLanguage(lang) {
     document.querySelectorAll('dialog[open] .route-picker').forEach(el => {
       const cur = readRoutePicker(el.id);
       renderRoutePicker(el.id, { value: cur.route_mode, routes: cur.routes,
-        inherit: el.dataset.inherit || (el.id === 'iface-route' || el.id === 'iface-edit-route' ? null : ''),
+        inherit: el.dataset.inherit || (el.id === 'iface-route' ? null : ''),
         allowCustom: !el.id.startsWith('iface'), routesNote: el.dataset.routesNote });
     });
   });
@@ -1444,6 +1464,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('click', e => {
     const chip = e.target.closest('.chip[data-days]');
     if (chip) { applyPreset(chip); return; }
+    const dns = e.target.closest('.chip[data-dns]');
+    if (dns) { toggleDns(dns); return; }
     const el = e.target.closest('[data-action]');
     if (el && !el.disabled && actions[el.dataset.action]) { actions[el.dataset.action](el); return; }
     // Row click opens the detail (but not on checkboxes or buttons).
@@ -1495,12 +1517,12 @@ document.addEventListener('DOMContentLoaded', () => {
   $('extend-form').addEventListener('submit', applyExtend);
   $('email-form').addEventListener('submit', e => send('email', e));
   $('threema-form').addEventListener('submit', e => send('threema', e));
+  for (const id of ['new-peer-dns', 'edit-peer-dns']) $(id).addEventListener('input', e => { e.target.dataset.edited = '1'; setDns(e.target, e.target.value); });
   $('service-form').addEventListener('submit', saveService);
   $('service-type').addEventListener('change', suggestPort);
   $('service-peer').addEventListener('change', servicePeerChanged);
   $('net-body').addEventListener('change', e => { if (e.target.dataset.device) setDevice(e.target); });
   $('iface-form').addEventListener('submit', addIface);
-  $('iface-edit-form').addEventListener('submit', saveIfaceEdit);
   $('confirm-modal').addEventListener('close', () => {
     if (confirmResolve) { confirmResolve($('confirm-modal').returnValue === 'ok'); confirmResolve = null; }
   });

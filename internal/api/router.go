@@ -207,15 +207,15 @@ func (s *Server) Handler() http.Handler {
 
 		r.Get("/interfaces/{iface}/network", nh.Overview)
 		r.Get("/interfaces/{iface}/firewall", nh.Firewall)
-		serviceFields := []string{"name", "type", "peer_id", "address", "port"}
+		serviceFields := []string{"name", "type", "peer_id", "address", "port", "ports"}
 		r.With(a("service.create", serviceFields, []string{"id"})).Post("/interfaces/{iface}/services", nh.AddService)
 		r.With(a("service.update", serviceFields)).Patch("/interfaces/{iface}/services/{service}", nh.PatchService)
 		r.With(a("service.delete")).Delete("/interfaces/{iface}/services/{service}", nh.DeleteService)
 
 		r.Get("/interfaces/{iface}/peers", ph.List)
-		r.With(a("peer.create", []string{"name", "expires_at", "public_key", "route_mode", "routes", "device"}, []string{"id", "allowed_ips", "public_key"})).Post("/interfaces/{iface}/peers", ph.Add)
+		r.With(a("peer.create", []string{"name", "expires_at", "public_key", "route_mode", "routes", "dns", "device"}, []string{"id", "allowed_ips", "public_key"})).Post("/interfaces/{iface}/peers", ph.Add)
 		r.Get("/interfaces/{iface}/peers/{peer}", ph.Get)
-		r.With(a("peer.update", []string{"name", "enabled", "notes", "expires_at", "route_mode", "routes", "device"})).Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
+		r.With(a("peer.update", []string{"name", "enabled", "notes", "expires_at", "route_mode", "routes", "dns", "device"})).Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
 		r.With(a("peer.delete")).Delete("/interfaces/{iface}/peers/{peer}", ph.Delete)
 		r.With(a("peer.enable")).Post("/interfaces/{iface}/peers/{peer}/enable", ph.Enable)
 		r.With(a("peer.disable")).Post("/interfaces/{iface}/peers/{peer}/disable", ph.Disable)
