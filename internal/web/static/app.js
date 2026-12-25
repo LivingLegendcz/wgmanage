@@ -1139,7 +1139,7 @@ async function checkNow(btn) {
 }
 
 const stTag = (cls, text, title = '') => `<span class="st st-${cls}"${title ? ` title="${escHtml(title)}"` : ''}>${escHtml(text)}</span>`;
-const SVC_CLASS = { open: 'open', closed: 'fail', no_reply: 'fail', invalid: 'fail', peer_offline: 'none', unchecked: 'none' };
+const SVC_CLASS = { open: 'open', closed: 'fail', no_reply: 'fail', invalid: 'fail', not_routed: 'fail', peer_offline: 'none', unchecked: 'none' };
 
 function renderNetwork() {
   const body = $('net-body');
@@ -1209,6 +1209,8 @@ function renderFirewall() {
     ${note ? `<div class="fw-note">${note}</div>` : ''}${fixHtml(key, x, open)}</div></li>`;
   const checks = fw.checks.map(c => {
     let x = c, note = c.result === 'allowed' ? '' : t(c.result === 'blocked' ? `fw.x_${c.id}` : 'fw.x_' + c.result);
+    // Here "blocked" is the good answer: nothing from outside gets into the VPN.
+    if (c.id === 'inbound') note = c.result === 'blocked' ? '' : t(c.result === 'allowed' ? 'fw.x_inbound' : 'fw.x_' + c.result);
     if (c.id === 'internet' && c.result === 'allowed' && c.nat !== 'allowed') { x = { ...c, result: c.nat === 'blocked' ? 'no_nat' : 'unknown' }; note = t('fw.x_nat'); }
     return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);
   });
