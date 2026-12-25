@@ -1139,7 +1139,7 @@ async function checkNow(btn) {
 }
 
 const stTag = (cls, text, title = '') => `<span class="st st-${cls}"${title ? ` title="${escHtml(title)}"` : ''}>${escHtml(text)}</span>`;
-const SVC_CLASS = { open: 'open', closed: 'fail', no_reply: 'fail', invalid: 'fail', not_routed: 'fail', peer_offline: 'none', unchecked: 'none' };
+const SVC_CLASS = { open: 'open', closed: 'fail', no_reply: 'fail', partial: 'warn', invalid: 'fail', not_routed: 'fail', peer_offline: 'none', unchecked: 'none' };
 
 function renderNetwork() {
   const body = $('net-body');
@@ -1149,11 +1149,15 @@ function renderNetwork() {
     return;
   }
   const { peers, services } = S.net;
+  const stateTag = (state, text = '') => stTag(SVC_CLASS[state] || 'none', text + t('svc.s_' + state), hasT('svc.x_' + state) ? t('svc.x_' + state) : '');
+  // One port: just the state. More ports: a line for each.
+  const svcState = s => (s.checks || []).length < 2 ? stateTag(s.state)
+    : `<ul class="port-list">${s.checks.map(c => `<li>${stateTag(c.state, c.port + ': ')}</li>`).join('')}</ul>`;
   const svcRow = s => `<tr class="net-svc">
       <td class="n-name"><div class="net-name">${deviceIcon(s.type)}<div><b>${escHtml(s.name)}</b>${s.checked_at ? `<div class="net-sub">${escHtml(t('net.checked', { ago: ago(s.checked_at) }))}</div>` : ''}</div></div></td>
       <td class="n-type">${escHtml(t('dev.' + (s.type || 'none')))}</td>
       <td class="n-addr ip">${escHtml(s.target || s.address)}</td>
-      <td class="n-state">${stTag(SVC_CLASS[s.state] || 'none', t('svc.s_' + s.state), hasT('svc.x_' + s.state) ? t('svc.x_' + s.state) : '')}</td>
+      <td class="n-state">${svcState(s)}</td>
       <td class="col-actions"><div class="row-actions">
         <button class="btn btn-ghost btn-sm" data-action="open-service" data-id="${escHtml(s.id)}">${t('d.edit')}</button>
         <button class="btn btn-danger-ghost btn-sm" data-action="delete-service" data-id="${escHtml(s.id)}">${t('common.delete')}</button>
@@ -1214,9 +1218,18 @@ function renderFirewall() {
     if (c.id === 'internet' && c.result === 'allowed' && c.nat !== 'allowed') { x = { ...c, result: c.nat === 'blocked' ? 'no_nat' : 'unknown' }; note = t('fw.x_nat'); }
     return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);
   });
-  const svcs = fw.services.map(c => {
-    const s = S.net.services.find(x => x.id === c.id);
-    return s ? row('s' + c.id, c, t('fw.c_service', { name: s.name, target: s.target }), c.result === 'allowed' ? '' : t(c.result === 'blocked' ? 'fw.x_service' : 'fw.x_' + c.result)) : '';
+  // One line per service; when its ports differ, the note says which is which.
+  const svcs = [...new Set(fw.services.map(c => c.id))].map(id => {
+    const s = S.net.services.find(x => x.id === id);
+    if (!s) return '';
+    const list = fw.services.filter(c => c.id === id);
+    const title = t('fw.c_service', { name: s.name, target: s.target });
+    if (list.some(c => c.result !== list[0].result)) {
+      const note = list.map(c => `${escHtml(c.port)}: ${t('fw.r_' + c.result)}`).join(', ');
+      return row('s' + id, { result: 'partial', level: list.some(c => c.level === 'warn') ? 'warn' : 'info' }, title, note);
+    }
+    const c = list[0];
+    return row('s' + id, c, title, c.result === 'allowed' ? '' : t(c.result === 'blocked' ? 'fw.x_service' : 'fw.x_' + c.result));
   });
   const name = id => (S.net.peers.find(p => p.id === id) || {}).name || id;
   const panel = fw.panel.peers.map(p => {
@@ -1250,7 +1263,7 @@ function openService(id) {
   const cur = s.peer_id || (router || peers[0]).id;
   $('service-peer').innerHTML = peers.map(p => `<option value="${escHtml(p.id)}"${p.id === cur ? ' selected' : ''}>${escHtml(p.name)} (${escHtml(p.address)})</option>`).join('');
   $('service-address').value = s.address || '';
-  $('service-port').value = s.port || '';
+  $('service-port').value = (s.ports || []).join(', ');
   $('service-error').textContent = '';
   servicePeerChanged();
   openDialog('service-modal');
@@ -1262,7 +1275,7 @@ function servicePeerChanged() {
 }
 function suggestPort() {
   const port = $('service-port');
-  if (!port.value || Object.values(DEVICE_PORT).includes(+port.value)) port.value = DEVICE_PORT[$('service-type').value] || '';
+  if (!port.value.trim() || Object.values(DEVICE_PORT).includes(+port.value)) port.value = DEVICE_PORT[$('service-type').value] || '';
 }
 
 async function saveService(e) {
@@ -1270,8 +1283,10 @@ async function saveService(e) {
   const id = $('service-id').value;
   const name = $('service-name').value.trim();
   if (!name) { $('service-error').textContent = t('form.name_required'); $('service-name').focus(); return; }
+  const ports = $('service-port').value.split(/[\s,;]+/).filter(Boolean);
+  if (ports.some(p => !/^\d{1,5}$/.test(p) || +p < 1 || +p > 65535)) { $('service-error').textContent = t('svc.bad_ports'); $('service-port').focus(); return; }
   const body = { name, type: $('service-type').value, peer_id: $('service-peer').value,
-    address: $('service-address').value.trim(), port: +$('service-port').value || 0 };
+    address: $('service-address').value.trim(), ports: ports.map(Number) };
   const done = busy($('service-btn'), t('common.saving'));
   try {
     await apiJSON(ifacePath('/services' + (id ? '/' + encodeURIComponent(id) : '')), { method: id ? 'PATCH' : 'POST', body: JSON.stringify(body) });

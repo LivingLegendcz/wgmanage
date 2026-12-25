@@ -324,7 +324,7 @@ PATCH  /api/v1/interfaces/{iface}                  # dns, route_mode, routes (de
 GET    /api/v1/interfaces/{iface}/status           # live stats from the kernel
 GET    /api/v1/interfaces/{iface}/network          # peers and services with their state (?check=1 = test the services now)
 GET    /api/v1/interfaces/{iface}/firewall         # firewall check, only for this interface
-POST   /api/v1/interfaces/{iface}/services         # add a service (name, type, peer_id, address, port)
+POST   /api/v1/interfaces/{iface}/services         # add a service (name, type, peer_id, address, ports)
 PATCH  /api/v1/interfaces/{iface}/services/{id}    # edit / delete a service
 DELETE /api/v1/interfaces/{iface}/services/{id}
 
@@ -455,7 +455,8 @@ start of the new version, so old peers do not become idle right away. While the 
 The **Network** tab shows what is in the VPN and whether the server's firewall lets it work.
 
 - **Devices.** Every peer with its state and a type you pick (phone, router, …). Peers that were added to WireGuard by hand are listed too.
-- **Services.** Things behind a peer, for example a printer behind a router that forwards port 9100. wgmanage cannot see the
+- **Services.** Things behind a peer, for example a printer behind a router that forwards port 9100.
+  A service can have several TCP ports (`9100, 515`); each is checked and shown separately. wgmanage cannot see the
   forwarding in the router, so you add them. While the tab is open, the server opens the TCP port at most once a minute and closes it again
   without sending anything (a printer would print it). The address must be routed to the peer, and the server checks it only when
   its own route to it leads through WireGuard ("not routed" otherwise), so nothing outside the VPN can be contacted.

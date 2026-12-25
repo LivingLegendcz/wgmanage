@@ -322,7 +322,7 @@ PATCH  /api/v1/interfaces/{iface}                  # dns, route_mode, routes (v�
 GET    /api/v1/interfaces/{iface}/status           # live stats z kernelu
 GET    /api/v1/interfaces/{iface}/network          # peeři a služby se stavem (?check=1 = zkontrolovat služby hned)
 GET    /api/v1/interfaces/{iface}/firewall         # kontrola firewallu, jen pro tento interface
-POST   /api/v1/interfaces/{iface}/services         # přidat službu (name, type, peer_id, address, port)
+POST   /api/v1/interfaces/{iface}/services         # přidat službu (name, type, peer_id, address, ports)
 PATCH  /api/v1/interfaces/{iface}/services/{id}    # upravit / smazat službu
 DELETE /api/v1/interfaces/{iface}/services/{id}
 
@@ -451,7 +451,8 @@ peery nezačnou být nečinné hned. Dokud je interface dole, monitor nikoho jak
 Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí.
 
 - **Zařízení.** Všichni peeři se stavem a typem, který jim vybereš (telefon, router, …). Vypíšou se i peeři přidaní do WireGuardu ručně.
-- **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100. Přesměrování v routeru wgmanage nevidí, proto je
+- **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100.
+  Služba může mít víc TCP portů (`9100, 515`), každý se kontroluje a ukazuje zvlášť. Přesměrování v routeru wgmanage nevidí, proto je
   přidáváš ručně. Když je záložka otevřená, server nejvýš jednou za minutu otevře TCP port a hned ho zavře, nic neposílá (tiskárna by to
   vytiskla). Adresa musí vést k danému peerovi a server ji zkouší jen tehdy, když k ní jeho vlastní cesta vede přes WireGuard (jinak
   „nesměrováno“), takže nejde oslovit nic mimo VPN.

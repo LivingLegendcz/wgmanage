@@ -48,6 +48,8 @@ type PeerQuery struct {
 	Admin bool
 }
 
+// ServiceQuery is one port of a service; a service with more has more
+// queries with the same ID.
 type ServiceQuery struct {
 	ID     string
 	Target netip.AddrPort // port 0 = any
@@ -81,6 +83,7 @@ type Check struct {
 
 type ServiceCheck struct {
 	ID     string `json:"id"`
+	Port   uint16 `json:"port"`
 	Result Result `json:"result"`
 	Level  Level  `json:"level"`
 }
@@ -263,7 +266,7 @@ func (rs *Ruleset) Report(q Query) Report {
 	}
 
 	for _, s := range q.Services {
-		c := ServiceCheck{ID: s.ID, Level: LevelOK, Result: rs.Check(Packet{
+		c := ServiceCheck{ID: s.ID, Port: s.Target.Port(), Level: LevelOK, Result: rs.Check(Packet{
 			In: q.Iface, Out: q.Iface, V6: s.Target.Addr().Is6(), Src: q.Subnet,
 			Dst: host(s.Target.Addr()), Proto: unix.IPPROTO_TCP, DstPort: s.Target.Port(),
 		})}

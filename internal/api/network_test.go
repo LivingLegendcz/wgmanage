@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -112,12 +113,13 @@ func TestNetworkServices(t *testing.T) {
 		`{"name":"closed","peer_id":"router","port":` + strconv.Itoa(closed) + `}`,
 		`{"name":"behind phone","peer_id":"phone","port":80}`,
 		`{"name":"no port","peer_id":"router","address":"192.168.50.7"}`,
+		`{"name":"two ports","peer_id":"router","ports":[` + port + `,` + strconv.Itoa(closed) + `,` + port + `]}`,
 	} {
 		if code, out := call(t, ts, "POST", "/services", b); code != 200 || out["id"] == "" {
 			t.Fatalf("add %s: %d %v", b, code, out)
 		}
 	}
-	want := map[string]string{"Printer, 2nd floor": "open", "closed": "closed", "behind phone": "peer_offline", "no port": "unchecked"}
+	want := map[string]string{"Printer, 2nd floor": "open", "closed": "closed", "behind phone": "peer_offline", "no port": "unchecked", "two ports": "partial"}
 	st := serviceStates(t, ts)
 	for k, v := range want {
 		if st[k] != v {
@@ -141,6 +143,11 @@ func TestNetworkServices(t *testing.T) {
 	}
 
 	_, out := call(t, ts, "GET", "/network", "")
+	// One row, the state of each port, a port given twice counted once.
+	two, _ := json.Marshal(out["services"].([]any)[4].(map[string]any)["checks"])
+	if want := fmt.Sprintf(`[{"port":%s,"state":"open"},{"port":%d,"state":"closed"}]`, port, closed); string(two) != want {
+		t.Errorf("checks of two ports: got %s, want %s", two, want)
+	}
 	var hand map[string]any
 	for _, p := range out["peers"].([]any) {
 		if p := p.(map[string]any); p["unmanaged"] == true {
@@ -167,6 +174,8 @@ func TestServiceValidation(t *testing.T) {
 		`{"name":"x","peer_id":"nobody"}`,
 		`{"name":"x","peer_id":"router","type":"toaster"}`,
 		`{"name":"x","peer_id":"router","port":70000}`,
+		`{"name":"x","peer_id":"router","ports":[80,0]}`,
+		`{"name":"x","peer_id":"router","ports":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]}`,
 		`{"name":"x","peer_id":"router","address":"printer.example.com"}`,
 		// Never outside the VPN: the server itself, the cloud's metadata
 		// service, or anything "routed" by a peer's default route.
@@ -193,6 +202,36 @@ func TestServiceValidation(t *testing.T) {
 	}
 	if code, _ := call(t, ts, "DELETE", "/services/"+id, ""); code != 404 {
 		t.Errorf("delete twice: %d", code)
+	}
+}
+
+// A service stored before services could have more ports keeps its port, and
+// the file stays readable for the older version (port = the first one).
+func TestServicePortsStorage(t *testing.T) {
+	ts, peers := networkServer(t, &mockManager{addedPeers: map[string]wg.PeerConfig{}})
+	file := peers.Path()
+	b, _ := os.ReadFile(file)
+	b = append(b, "    services:\n      - {id: old, name: Printer, type: printer, peer_id: router, port: 9100}\n"...)
+	if err := os.WriteFile(file, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ports := func() string {
+		_, out := call(t, ts, "GET", "/network", "")
+		s := out["services"].([]any)[0].(map[string]any)
+		return fmt.Sprintf("%v %v %v", s["ports"], s["port"], s["target"])
+	}
+	if got := ports(); got != "[9100] 9100 127.0.0.2:9100" {
+		t.Errorf("old service: %s", got)
+	}
+	if code, out := call(t, ts, "PATCH", "/services/old", `{"ports":[9100,515]}`); code != 200 {
+		t.Fatalf("patch: %d %v", code, out)
+	}
+	call(t, ts, "PATCH", "/services/old", `{"name":"Printer 2"}`) // leaves the ports
+	if got := ports(); got != "[9100 515] 9100 127.0.0.2:9100, 515" {
+		t.Errorf("two ports: %s", got)
+	}
+	if b, _ = os.ReadFile(file); !strings.Contains(string(b), "port: 9100\n") || !strings.Contains(string(b), "more_ports:") {
+		t.Errorf("stored file:\n%s", b)
 	}
 }
 

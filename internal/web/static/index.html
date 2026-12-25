@@ -501,11 +501,11 @@
         <input type="text" id="service-address" class="mono" autocomplete="off" spellcheck="false">
       </div>
       <div class="field">
-        <label for="service-port" data-i18n="svc.port">TCP port</label>
-        <input type="number" id="service-port" class="mono" min="1" max="65535">
+        <label for="service-port" data-i18n="svc.port">TCP ports</label>
+        <input type="text" id="service-port" class="mono" autocomplete="off" spellcheck="false" placeholder="9100, 515">
       </div>
     </div>
-    <p class="hint" data-i18n="svc.hint">An empty address means the peer's own address. The check only opens the port and sends nothing, so a printer prints nothing.</p>
+    <p class="hint" data-i18n="svc.hint">An empty address means the peer's own address. Separate more ports with a comma. The check only opens them and sends nothing, so a printer prints nothing.</p>
     <p id="service-error" class="field-error" role="alert"></p>
     <div class="actions">
       <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
