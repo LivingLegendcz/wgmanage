@@ -1226,13 +1226,31 @@ function fixHtml(key, x, open) {
     ${x.fix_config ? `<p>${t('fw.fix_config', { cidr: escHtml(x.fix_config) })}</p>` : ''}</details>`;
 }
 
+const FW_GROUP = { allowed: 'allowed', open: 'allowed', blocked: 'blocked', closed: 'blocked' }; // the rest: 'other'
+// fwTables renders one table per group; empty groups are left out. "Blocked"
+// can be right and "allowed" wrong, so the level decides what comes first:
+// tables with a warning go to the top, and so do the warnings in them.
+function fwTables(rows, order, h) {
+  const warn = r => r.level === 'warn';
+  const first = (a, b) => b - a; // true before false; the sort is stable
+  return order.map(g => ({ g, list: rows.filter(r => r.group === g).sort((a, b) => first(warn(a), warn(b))) }))
+    .filter(x => x.list.length)
+    .sort((a, b) => first(a.list.some(warn), b.list.some(warn)))
+    .map(({ g, list }) => {
+      const n = list.filter(warn).length;
+      return `<section class="fw-table"><${h} class="fw-group">${t('fw.g_' + g)} <span class="muted">${list.length}</span>${n ? stTag('warn', t('fw.g_warn', { n })) : ''}</${h}>
+        <ul class="fw-list">${list.map(r => `<li${warn(r) ? ' class="is-warn"' : ''}>${r.html}</li>`).join('')}</ul></section>`;
+    }).join('');
+}
+
 function renderFirewall() {
   const el = $('fw-body'), fw = S.fw;
   if (!fw) { el.innerHTML = ''; return; }
   if (!fw.available) { el.innerHTML = `<ul class="fw-list"><li>${stTag('none', t('fw.r_unknown'))}<div>${t('fw.unavailable')}</div></li></ul>`; return; }
   const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.fix));
-  const row = (key, x, title, note) => `<li>${stTag(FW_CLASS[x.level], t('fw.r_' + x.result))}<div><strong>${escHtml(title)}</strong>
-    ${note ? `<div class="fw-note">${note}</div>` : ''}${fixHtml(key, x, open)}</div></li>`;
+  const row = (key, x, title, note) => ({ group: FW_GROUP[x.result] || 'other', level: x.level,
+    html: `${stTag(FW_CLASS[x.level], t('fw.r_' + x.result))}<div><strong>${escHtml(title)}</strong>
+    ${note ? `<div class="fw-note">${note}</div>` : ''}${fixHtml(key, x, open)}</div>` });
   const checks = fw.checks.map(c => {
     let x = c, note = c.result === 'allowed' ? '' : t(c.result === 'blocked' ? `fw.x_${c.id}` : 'fw.x_' + c.result);
     // Here "blocked" is the good answer: nothing from outside gets into the VPN.
@@ -1244,9 +1262,8 @@ function renderFirewall() {
     return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);
   });
   // One line per service; when its ports differ, the note says which is which.
-  const svcs = [...new Set(fw.services.map(c => c.id))].map(id => {
+  const svcs = [...new Set(fw.services.map(c => c.id))].filter(id => S.net.services.some(s => s.id === id)).map(id => {
     const s = S.net.services.find(x => x.id === id);
-    if (!s) return '';
     const list = fw.services.filter(c => c.id === id);
     const title = t('fw.c_service', { name: s.name, target: s.target });
     if (list.some(c => c.result !== list[0].result)) {
@@ -1262,8 +1279,8 @@ function renderFirewall() {
     const why = p.config && p.firewall === 'allowed' ? '' : [
       p.firewall === 'blocked' ? t('fw.p_firewall') : p.firewall !== 'allowed' ? t('fw.x_' + p.firewall) : '',
       p.config ? '' : t('fw.p_config')].filter(Boolean).join(' ');
-    return `<li>${stTag(FW_CLASS[p.level], t('fw.p_' + res))}<div><strong>${escHtml(name(p.id))}</strong> <span class="ip">${escHtml(p.address)}</span>
-      ${why ? `<div class="fw-note">${why}</div>` : ''}${fixHtml('p' + p.id, p, open)}</div></li>`;
+    return { group: res, level: p.level, html: `${stTag(FW_CLASS[p.level], t('fw.p_' + res))}<div><strong>${escHtml(name(p.id))}</strong> <span class="ip">${escHtml(p.address)}</span>
+      ${why ? `<div class="fw-note">${why}</div>` : ''}${fixHtml('p' + p.id, p, open)}</div>` };
   });
   const meta = [
     fw.backend === 'none' ? t('fw.none') : '',
@@ -1271,8 +1288,8 @@ function renderFirewall() {
     fw.legacy ? t('fw.legacy') : '',
   ].filter(Boolean);
   el.innerHTML = `${meta.map(m => `<p class="fw-meta">${m}</p>`).join('')}
-    <ul class="fw-list">${checks.concat(svcs).join('')}</ul>
-    ${panel.length ? `<h3 class="fw-sub">${t('fw.panel', { address: escHtml(fw.panel.address) })}</h3><ul class="fw-list">${panel.join('')}</ul>` : ''}`;
+    ${fwTables(checks.concat(svcs), ['allowed', 'blocked', 'other'], 'h3')}
+    ${panel.length ? `<h3 class="fw-sub">${t('fw.panel', { address: escHtml(fw.panel.address) })}</h3>${fwTables(panel, ['yes', 'no', 'maybe'], 'h4')}` : ''}`;
 }
 
 function openService(id) {
