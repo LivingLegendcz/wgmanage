@@ -143,12 +143,13 @@ function openDialog(id) { const d = $(id); if (!d.open) d.showModal(); return d;
 function closeDialog(id) { const d = $(id); if (d.open) d.close(); }
 
 let confirmResolve = null;
-function confirmBox({ title, body, ok = t('confirm.ok'), danger = false }) {
+function confirmBox({ title, body, ok = t('confirm.ok'), cancel = t('common.cancel'), danger = false }) {
   $('confirm-title').textContent = title;
   const b = $('confirm-body');
   if (body instanceof Node) b.replaceChildren(body); else b.textContent = body || '';
   const okBtn = $('confirm-ok');
   okBtn.textContent = ok;
+  $('confirm-cancel').textContent = cancel;
   okBtn.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
   const d = openDialog('confirm-modal');
   d.returnValue = 'cancel';
@@ -774,7 +775,7 @@ async function savePeer(e) {
 }
 
 async function needsConfig(id, name) {
-  if (await confirmBox({ title: t('newconf.title', { name }), body: t('newconf.body'), ok: t('newconf.ok') })) openDrawer(id);
+  if (await confirmBox({ title: t('newconf.title', { name }), body: t('newconf.body'), ok: t('newconf.ok'), cancel: t('newconf.later') })) openDetail(id);
 }
 
 function applyPreset(chip) {

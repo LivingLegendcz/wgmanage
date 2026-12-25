@@ -60,7 +60,7 @@ const I18N = {
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Subnet', 'meta.address': 'Server address',
     'dns.label': 'DNS servers', 'dns.hint': 'When the VPN is on, the device asks these servers for names. Leave it empty to keep the device\'s own DNS.',
-    'newconf.title': '{name} needs a new configuration', 'newconf.ok': 'Hand over the configuration',
+    'newconf.title': '{name} needs a new configuration', 'newconf.ok': 'Hand over the configuration', 'newconf.later': 'Later',
     'newconf.body': 'The change is saved, but the device keeps working the old way until it gets the new configuration: by a new link, a file, or typed in by hand.',
     'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Server public key', 'meta.copy_key': 'Copy the whole key',
 
@@ -306,7 +306,7 @@ const I18N = {
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Podsíť', 'meta.address': 'Adresa serveru',
     'dns.label': 'DNS servery', 'dns.hint': 'Se zapnutou VPN se zařízení ptá na adresy webů těchto serverů. Prázdné pole nechá zařízení jeho vlastní DNS.',
-    'newconf.title': '{name} potřebuje novou konfiguraci', 'newconf.ok': 'Předat konfiguraci',
+    'newconf.title': '{name} potřebuje novou konfiguraci', 'newconf.ok': 'Předat konfiguraci', 'newconf.later': 'Později',
     'newconf.body': 'Změna je uložená, ale zařízení pojede postaru, dokud nedostane novou konfiguraci: novým odkazem, souborem nebo ručním přepsáním hodnot.',
     'meta.dns': 'DNS', 'meta.routing': 'Směrování', 'meta.server_key': 'Veřejný klíč serveru', 'meta.copy_key': 'Kopírovat celý klíč',
 
@@ -552,7 +552,7 @@ const I18N = {
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Podsieć', 'meta.address': 'Adres serwera',
     'dns.label': 'Serwery DNS', 'dns.hint': 'Przy włączonej VPN urządzenie pyta te serwery o adresy stron. Puste pole zostawia urządzeniu jego własny DNS.',
-    'newconf.title': '{name} potrzebuje nowej konfiguracji', 'newconf.ok': 'Przekaż konfigurację',
+    'newconf.title': '{name} potrzebuje nowej konfiguracji', 'newconf.ok': 'Przekaż konfigurację', 'newconf.later': 'Później',
     'newconf.body': 'Zmiana jest zapisana, ale urządzenie będzie działać po staremu, dopóki nie dostanie nowej konfiguracji: nowym linkiem, plikiem albo przez ręczne wpisanie wartości.',
     'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Klucz publiczny serwera', 'meta.copy_key': 'Kopiuj cały klucz',
 
@@ -797,7 +797,7 @@ const I18N = {
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Puerto', 'meta.subnet': 'Subred', 'meta.address': 'Dirección del servidor',
     'dns.label': 'Servidores DNS', 'dns.hint': 'Con la VPN activa, el dispositivo consulta los nombres a estos servidores. Déjalo vacío para conservar el DNS del dispositivo.',
-    'newconf.title': '{name} necesita una configuración nueva', 'newconf.ok': 'Entregar la configuración',
+    'newconf.title': '{name} necesita una configuración nueva', 'newconf.ok': 'Entregar la configuración', 'newconf.later': 'Más tarde',
     'newconf.body': 'El cambio está guardado, pero el dispositivo seguirá como antes hasta que reciba la configuración nueva: con un enlace nuevo, un archivo o escribiendo los valores a mano.',
     'meta.dns': 'DNS', 'meta.routing': 'Enrutamiento', 'meta.server_key': 'Clave pública del servidor', 'meta.copy_key': 'Copiar la clave completa',
 
@@ -1045,7 +1045,7 @@ const I18N = {
 
     'meta.endpoint': '端点', 'meta.port': '端口', 'meta.subnet': '子网', 'meta.address': '服务器地址',
     'dns.label': 'DNS 服务器', 'dns.hint': 'VPN 开启时，设备使用这些服务器解析域名。留空则保留设备自己的 DNS。',
-    'newconf.title': '{name} 需要新的配置', 'newconf.ok': '交付配置',
+    'newconf.title': '{name} 需要新的配置', 'newconf.ok': '交付配置', 'newconf.later': '稍后',
     'newconf.body': '更改已保存，但设备在获得新配置之前仍按旧配置工作：可通过新链接、文件或手动输入。',
     'meta.dns': 'DNS', 'meta.routing': '路由', 'meta.server_key': '服务器公钥', 'meta.copy_key': '复制完整密钥',
 

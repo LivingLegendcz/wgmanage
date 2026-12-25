@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -14,19 +15,25 @@ import (
 func TestProbeOnlyThroughTunnel(t *testing.T) {
 	p := newProber()
 	dialed := map[netip.AddrPort]bool{}
-	p.dial = func(_ context.Context, a netip.AddrPort) error { dialed[a] = true; return nil }
+	var mu sync.Mutex // check dials in parallel
+	p.dial = func(_ context.Context, a netip.AddrPort) error {
+		mu.Lock()
+		defer mu.Unlock()
+		dialed[a] = true
+		return nil
+	}
 	p.route = func(dst netip.Addr) (string, error) {
 		switch dst.String() {
-		case "10.10.10.5":
+		case "10.10.0.5":
 			return "wg0", nil
-		case "10.10.10.1":
+		case "10.10.0.1":
 			return "lo", nil
 		}
 		return "eth0", nil
 	}
-	inVPN := netip.MustParseAddrPort("10.10.10.5:9100")
-	self := netip.MustParseAddrPort("10.10.10.1:443")
-	outside := netip.MustParseAddrPort("192.168.0.62:9100")
+	inVPN := netip.MustParseAddrPort("10.10.0.5:9100")
+	self := netip.MustParseAddrPort("10.10.0.1:443")
+	outside := netip.MustParseAddrPort("192.168.50.62:9100")
 	res := p.check(context.Background(), "wg0", []netip.AddrPort{inVPN, self, outside}, time.Minute)
 	if res[inVPN].state != svcOpen || res[self].state != svcOpen {
 		t.Errorf("through the tunnel: %+v", res)
@@ -36,7 +43,7 @@ func TestProbeOnlyThroughTunnel(t *testing.T) {
 	}
 }
 
-// WGM_ROUTE_LIVE="10.10.10.5=wg0 203.0.113.9=ens3" checks routeInterface
+// WGM_ROUTE_LIVE="10.10.0.5=wg0 203.0.113.9=ens3" checks routeInterface
 // against the running kernel.
 func TestRouteInterfaceLive(t *testing.T) {
 	spec := os.Getenv("WGM_ROUTE_LIVE")
