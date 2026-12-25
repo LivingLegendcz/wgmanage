@@ -123,8 +123,8 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 64px; }
 
 /* ── Interface header ─────────────────────────────────────────────────── */
 .iface-bar { display: flex; align-items: flex-end; gap: 12px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
-.iface-tabs { display: flex; gap: 0; overflow-x: auto; flex: 1; }
-.iface-tab { border: 0; background: none; padding: 8px 14px 9px; cursor: pointer; text-align: left; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--ink-3); white-space: nowrap; }
+.iface-tabs { display: flex; gap: 0; overflow-x: auto; overflow-y: hidden; flex: 1; margin-bottom: -1px; }
+.iface-tab { border: 0; background: none; padding: 8px 14px 9px; cursor: pointer; text-align: left; border-bottom: 2px solid transparent; color: var(--ink-3); white-space: nowrap; }
 .iface-tab b { display: block; font: 600 13.5px var(--mono); color: var(--ink-2); }
 .iface-tab span { font: 11.5px var(--mono); }
 .iface-tab:hover b { color: var(--ink); }
@@ -284,13 +284,20 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
 .token-grid select { width: auto; min-height: 26px; padding: 2px 24px 2px 6px; font-size: 12px; }
 #links-text { font-size: 12px; }
 
-/* Peer detail: a sheet on the right. */
+/* Peer detail and new peer: a sheet on the right. */
 .sheet { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: 480px; max-width: 100vw; border: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; }
 .sheet:not([open]) { display: none; }
 .sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 22px 14px; border-bottom: 1px solid var(--line); }
 .sheet-head h2 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; word-break: break-word; }
 .sheet-sub { margin-top: 4px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .sheet-body { overflow-y: auto; padding: 4px 22px 28px; flex: 1; }
+/* Form in a sheet: the fields scroll, the buttons stay visible at the bottom. */
+.sheet-form { width: 560px; }
+.sheet-form form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.sheet-form .sheet-body { padding-top: 16px; }
+.sheet-foot { padding: 8px 22px 16px; border-top: 1px solid var(--line); }
+.sheet-foot .field-error { margin: 0; }
+.sheet-foot .actions { margin-top: 4px; }
 .sec { padding: 16px 0; border-bottom: 1px solid var(--line-soft); }
 .sec:last-child { border-bottom: 0; }
 .sec h3 { font-size: 11.5px; font-weight: 600; color: var(--ink-3); margin-bottom: 10px; }

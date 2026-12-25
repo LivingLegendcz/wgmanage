@@ -61,7 +61,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', other: '{n} peers' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Subnet', 'meta.address': 'Server address',
-    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Server key', 'meta.copy_key': 'Copy the whole key',
+    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Server public key', 'meta.copy_key': 'Copy the whole key',
 
     'stat.show': 'Show in the list', 'stat.peers': 'Peers', 'stat.online': 'Online now', 'stat.active': '{n} active',
     'stat.traffic': 'Total traffic ↓ / ↑', 'stat.addresses': 'Addresses in use', 'stat.subnet_usage': 'Subnet usage',
@@ -257,7 +257,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', few: '{n} peery', many: '{n} peeru', other: '{n} peerů' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Podsíť', 'meta.address': 'Adresa serveru',
-    'meta.dns': 'DNS', 'meta.routing': 'Směrování', 'meta.server_key': 'Klíč serveru', 'meta.copy_key': 'Kopírovat celý klíč',
+    'meta.dns': 'DNS', 'meta.routing': 'Směrování', 'meta.server_key': 'Veřejný klíč serveru', 'meta.copy_key': 'Kopírovat celý klíč',
 
     'stat.show': 'Zobrazit v seznamu', 'stat.peers': 'Peerů', 'stat.online': 'Online teď', 'stat.active': '{n} aktivních',
     'stat.traffic': 'Přenos celkem ↓ / ↑', 'stat.addresses': 'Obsazené adresy', 'stat.subnet_usage': 'Obsazenost podsítě',
@@ -453,7 +453,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', few: '{n} peery', many: '{n} peerów', other: '{n} peera' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Port', 'meta.subnet': 'Podsieć', 'meta.address': 'Adres serwera',
-    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Klucz serwera', 'meta.copy_key': 'Kopiuj cały klucz',
+    'meta.dns': 'DNS', 'meta.routing': 'Routing', 'meta.server_key': 'Klucz publiczny serwera', 'meta.copy_key': 'Kopiuj cały klucz',
 
     'stat.show': 'Pokaż na liście', 'stat.peers': 'Peery', 'stat.online': 'Teraz online', 'stat.active': 'aktywne: {n}',
     'stat.traffic': 'Łączny transfer ↓ / ↑', 'stat.addresses': 'Zajęte adresy', 'stat.subnet_usage': 'Zajętość podsieci',
@@ -649,7 +649,7 @@ const I18N = {
     'n_peers': { one: '{n} peer', other: '{n} peers' },
 
     'meta.endpoint': 'Endpoint', 'meta.port': 'Puerto', 'meta.subnet': 'Subred', 'meta.address': 'Dirección del servidor',
-    'meta.dns': 'DNS', 'meta.routing': 'Enrutamiento', 'meta.server_key': 'Clave del servidor', 'meta.copy_key': 'Copiar la clave completa',
+    'meta.dns': 'DNS', 'meta.routing': 'Enrutamiento', 'meta.server_key': 'Clave pública del servidor', 'meta.copy_key': 'Copiar la clave completa',
 
     'stat.show': 'Mostrar en la lista', 'stat.peers': 'Peers', 'stat.online': 'En línea ahora', 'stat.active': '{n} activos',
     'stat.traffic': 'Tráfico total ↓ / ↑', 'stat.addresses': 'Direcciones ocupadas', 'stat.subnet_usage': 'Ocupación de la subred',

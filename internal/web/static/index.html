@@ -171,47 +171,57 @@
 </dialog>
 
 <!-- ── Add peer ───────────────────────────────────────────────────── -->
-<dialog id="add-peer-modal" class="modal modal-wide" aria-labelledby="add-title">
+<dialog id="add-peer-sheet" class="sheet sheet-form" aria-labelledby="add-title">
   <form method="dialog" id="add-peer-form" novalidate>
-    <h2 id="add-title"><span data-i18n="add.title">New peer</span> <span class="muted" id="add-iface"></span></h2>
-    <div class="field">
-      <label for="new-peer-name" data-i18n="col.name">Name</label>
-      <input type="text" id="new-peer-name" placeholder="martin-laptop" maxlength="64" autocomplete="off" required>
-      <p class="hint" data-i18n="add.name_hint">Letters, digits, space and <code>- _ .</code> Must be unique within the interface.</p>
-    </div>
-    <div class="field">
-      <label for="new-peer-notes"><span data-i18n="d.notes">Notes</span> <span class="optional" data-i18n="form.optional">optional</span></label>
-      <input type="text" id="new-peer-notes" autocomplete="off">
-    </div>
-    <fieldset class="field">
-      <legend data-i18n="col.expires">Expires</legend>
-      <div class="chips" data-presets="new-peer-expires">
-        <button type="button" class="chip" data-days="7" data-i18n="chip.7d">7 days</button>
-        <button type="button" class="chip" data-days="30" data-i18n="chip.30d">30 days</button>
-        <button type="button" class="chip" data-days="90" data-i18n="chip.90d">90 days</button>
-        <button type="button" class="chip" data-days="365" data-i18n="chip.1y">1 year</button>
-        <button type="button" class="chip" data-days="0" data-i18n="exp.none_cap">No expiry</button>
+    <div class="sheet-head">
+      <div>
+        <h2 id="add-title" data-i18n="add.title">New peer</h2>
+        <div class="sheet-sub ip" id="add-iface"></div>
       </div>
-      <input type="datetime-local" id="new-peer-expires" aria-label="Valid until" data-i18n-attr="aria-label:form.valid_until">
-      <p class="hint" data-i18n="add.exp_hint">An empty field means no expiry. When it expires, the peer is disconnected automatically.</p>
-    </fieldset>
-    <fieldset class="field">
-      <legend data-i18n="form.routing">Traffic routing</legend>
-      <div id="new-peer-route" class="route-picker"></div>
-    </fieldset>
-    <details class="advanced">
-      <summary data-i18n="add.own_key">Own public key</summary>
+      <button type="button" class="icon-btn" data-action="close-dialog" aria-label="Close" data-i18n-attr="aria-label:common.close"><svg><use href="#i-x"/></svg></button>
+    </div>
+    <div class="sheet-body">
       <div class="field">
-        <label for="new-peer-pubkey" data-i18n="add.own_key_label">Client public key (base64)</label>
-        <input type="text" id="new-peer-pubkey" class="mono" spellcheck="false" autocomplete="off">
-        <p class="hint" data-i18n="add.own_key_hint">Only if the client generated its keys itself (<code>wg genkey | wg pubkey</code>). Otherwise leave it empty: the keys are created in the user's browser when the link is opened.</p>
+        <label for="new-peer-name" data-i18n="col.name">Name</label>
+        <input type="text" id="new-peer-name" placeholder="martin-laptop" maxlength="64" autocomplete="off" required>
+        <p class="hint" data-i18n="add.name_hint">Letters, digits, space and <code>- _ .</code> Must be unique within the interface.</p>
       </div>
-    </details>
-    <label class="check"><input type="checkbox" id="new-peer-link" checked> <span data-i18n="add.create_link">Create a link for the user right away</span></label>
-    <p id="add-peer-error" class="field-error" role="alert"></p>
-    <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
-      <button type="submit" class="btn btn-primary" id="add-peer-btn" data-i18n="peer.add">Add peer</button>
+      <div class="field">
+        <label for="new-peer-notes"><span data-i18n="d.notes">Notes</span> <span class="optional" data-i18n="form.optional">optional</span></label>
+        <input type="text" id="new-peer-notes" autocomplete="off">
+      </div>
+      <fieldset class="field">
+        <legend data-i18n="col.expires">Expires</legend>
+        <div class="chips" data-presets="new-peer-expires">
+          <button type="button" class="chip" data-days="7" data-i18n="chip.7d">7 days</button>
+          <button type="button" class="chip" data-days="30" data-i18n="chip.30d">30 days</button>
+          <button type="button" class="chip" data-days="90" data-i18n="chip.90d">90 days</button>
+          <button type="button" class="chip" data-days="365" data-i18n="chip.1y">1 year</button>
+          <button type="button" class="chip" data-days="0" data-i18n="exp.none_cap">No expiry</button>
+        </div>
+        <input type="datetime-local" id="new-peer-expires" aria-label="Valid until" data-i18n-attr="aria-label:form.valid_until">
+        <p class="hint" data-i18n="add.exp_hint">An empty field means no expiry. When it expires, the peer is disconnected automatically.</p>
+      </fieldset>
+      <fieldset class="field">
+        <legend data-i18n="form.routing">Traffic routing</legend>
+        <div id="new-peer-route" class="route-picker"></div>
+      </fieldset>
+      <details class="advanced">
+        <summary data-i18n="add.own_key">Own public key</summary>
+        <div class="field">
+          <label for="new-peer-pubkey" data-i18n="add.own_key_label">Client public key (base64)</label>
+          <input type="text" id="new-peer-pubkey" class="mono" spellcheck="false" autocomplete="off">
+          <p class="hint" data-i18n="add.own_key_hint">Only if the client generated its keys itself (<code>wg genkey | wg pubkey</code>). Otherwise leave it empty: the keys are created in the user's browser when the link is opened.</p>
+        </div>
+      </details>
+      <label class="check"><input type="checkbox" id="new-peer-link" checked> <span data-i18n="add.create_link">Create a link for the user right away</span></label>
+    </div>
+    <div class="sheet-foot">
+      <p id="add-peer-error" class="field-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="add-peer-btn" data-i18n="peer.add">Add peer</button>
+      </div>
     </div>
   </form>
 </dialog>

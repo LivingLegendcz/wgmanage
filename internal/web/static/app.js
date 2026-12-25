@@ -639,7 +639,7 @@ function openAdd() {
   $('add-iface').textContent = t('add.on_iface', { iface: S.iface });
   $('add-peer-error').textContent = '';
   renderRoutePicker('new-peer-route', { inherit: S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full' });
-  openDialog('add-peer-modal');
+  openDialog('add-peer-sheet').querySelector('.sheet-body').scrollTop = 0;
   $('new-peer-name').focus();
 }
 
@@ -656,7 +656,7 @@ async function addPeer(e) {
   const done = busy($('add-peer-btn'), t('add.adding'));
   try {
     const p = await apiJSON(`/interfaces/${encodeURIComponent(S.iface)}/peers`, { method: 'POST', body: JSON.stringify(body) });
-    closeDialog('add-peer-modal');
+    closeDialog('add-peer-sheet');
     toast(t('add.added', { name, ip: p.allowed_ips || '' }));
     await loadPeers();
     if ($('new-peer-link').checked && p.id) genToken(p.id);
@@ -1245,7 +1245,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Live refresh; paused while the tab is hidden or a form is open.
   setInterval(() => {
     if (!getKey() || document.hidden || $('app').classList.contains('hidden')) return;
-    if (document.querySelector('dialog.modal[open]')) return;
+    if (document.querySelector('dialog.modal[open], dialog.sheet-form[open]')) return;
     refresh();
   }, REFRESH_MS);
   setInterval(renderRefreshState, 5000);
