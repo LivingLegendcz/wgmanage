@@ -45,6 +45,7 @@ const (
 	svcNoReply   = "no_reply"     // no answer
 	svcPeerOff   = "peer_offline" // not tried, the peer is not connected
 	svcUnchecked = "unchecked"    // no port given
+	svcPartial   = "partial"      // some ports accept connections, others do not
 	svcInvalid   = "invalid"      // the address is not routed to the peer any more
 	// svcNotRouted: the kernel would send the check out of another interface
 	// than WireGuard (no route to the network behind the peer), so it is
@@ -58,7 +59,7 @@ const (
 	// at the overview; probeForced applies to the "check now" button.
 	probeEvery    = time.Minute
 	probeForced   = 5 * time.Second
-	probeParallel = 16
+	probeParallel = 32
 )
 
 type probeResult struct {
@@ -171,11 +172,52 @@ type netPeer struct {
 	Unmanaged bool `json:"unmanaged,omitempty"`
 }
 
-type netService struct {
+// serviceJSON is a service with all its ports ("port" is the first one).
+type serviceJSON struct {
 	model.Service
-	Target    string     `json:"target,omitempty"`
-	State     string     `json:"state"`
-	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Ports []uint16 `json:"ports"`
+}
+
+type netService struct {
+	serviceJSON
+	// Target is the address with the ports: "10.0.0.5:9100, 515".
+	Target string `json:"target,omitempty"`
+	// State sums up Checks, which has one entry per tested port.
+	State     string      `json:"state"`
+	Checks    []portCheck `json:"checks,omitempty"`
+	CheckedAt *time.Time  `json:"checked_at,omitempty"`
+}
+
+type portCheck struct {
+	Port  uint16 `json:"port"`
+	State string `json:"state"`
+}
+
+// sumState returns the common state of the ports, or for a mixture whether
+// at least one of them works.
+func sumState(checks []portCheck) string {
+	sum, open := checks[0].State, false
+	for _, c := range checks {
+		open = open || c.State == svcOpen
+		if c.State != sum {
+			sum = svcNoReply
+		}
+	}
+	if open && sum != svcOpen {
+		return svcPartial
+	}
+	return sum
+}
+
+func serviceTarget(a netip.Addr, ports []uint16) string {
+	if len(ports) == 0 {
+		return a.String()
+	}
+	out := netip.AddrPortFrom(a, ports[0]).String()
+	for _, p := range ports[1:] {
+		out += ", " + strconv.Itoa(int(p))
+	}
+	return out
 }
 
 // Overview lists the peers and the services behind them with their state.
@@ -241,27 +283,27 @@ func (h *networkHandler) Overview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	services := make([]netService, len(iface.Services))
-	targets := make([]netip.AddrPort, len(iface.Services))
+	targets := make([]netip.Addr, len(iface.Services)) // valid = is checked
 	var probe []netip.AddrPort
 	for i, s := range iface.Services {
-		ns := netService{Service: s}
+		ports := s.Ports()
+		ns := netService{serviceJSON: serviceJSON{s, ports}}
 		a, err := iface.ServiceTarget(s)
 		switch {
 		case err != nil:
 			ns.State = svcInvalid
 		case !online[s.PeerID]:
 			ns.State = svcPeerOff
-		case s.Port == 0:
+		case len(ports) == 0:
 			ns.State = svcUnchecked
 		default:
-			targets[i] = netip.AddrPortFrom(a, s.Port)
-			probe = append(probe, targets[i])
+			targets[i] = a
+			for _, p := range ports {
+				probe = append(probe, netip.AddrPortFrom(a, p))
+			}
 		}
 		if err == nil {
-			ns.Target = a.String()
-			if s.Port != 0 {
-				ns.Target = netip.AddrPortFrom(a, s.Port).String()
-			}
+			ns.Target = serviceTarget(a, ports)
 		}
 		services[i] = ns
 	}
@@ -275,10 +317,18 @@ func (h *networkHandler) Overview(w http.ResponseWriter, r *http.Request) {
 			if !t.IsValid() {
 				continue
 			}
-			services[i].State = svcNoReply
-			if pr, ok := res[t]; ok {
-				services[i].State, services[i].CheckedAt = pr.state, &pr.at
+			s := &services[i]
+			for _, p := range s.Ports {
+				c := portCheck{Port: p, State: svcNoReply}
+				if pr, ok := res[netip.AddrPortFrom(t, p)]; ok {
+					c.State = pr.state
+					if s.CheckedAt == nil || pr.at.Before(*s.CheckedAt) {
+						s.CheckedAt = &pr.at // the oldest result
+					}
+				}
+				s.Checks = append(s.Checks, c)
 			}
+			s.State = sumState(s.Checks)
 		}
 	}
 	jsonOK(w, map[string]any{"interface_up": statsErr == nil, "peers": peers, "services": services})
@@ -309,7 +359,10 @@ type serviceRequest struct {
 	Type    *string `json:"type,omitempty"`
 	PeerID  *string `json:"peer_id,omitempty"`
 	Address *string `json:"address,omitempty"`
-	Port    *int    `json:"port,omitempty"`
+	// Ports are all TCP ports; Port is the short form for a single one
+	// (0 = none).
+	Ports *[]int `json:"ports,omitempty"`
+	Port  *int   `json:"port,omitempty"`
 }
 
 // apply writes the given fields into s and validates the result.
@@ -326,11 +379,27 @@ func (q serviceRequest) apply(iface *model.Interface, s *model.Service) error {
 	if q.Address != nil {
 		s.Address = *q.Address
 	}
-	if q.Port != nil {
-		if *q.Port < 0 || *q.Port > 65535 {
-			return fmt.Errorf("port must be between 1 and 65535, or 0 for none")
+	ports := q.Ports
+	if ports == nil && q.Port != nil {
+		ports = &[]int{}
+		if *q.Port != 0 {
+			ports = &[]int{*q.Port}
 		}
-		s.Port = uint16(*q.Port)
+	}
+	if ports != nil {
+		before := len(s.Ports())
+		if err := s.SetPorts(*ports); err != nil {
+			return err
+		}
+		total := len(s.Ports())
+		for _, o := range iface.Services {
+			if o.ID != s.ID {
+				total += len(o.Ports())
+			}
+		}
+		if total > model.MaxPorts && len(s.Ports()) > before {
+			return fmt.Errorf("at most %d ports per interface", model.MaxPorts)
+		}
 	}
 	if err := model.ValidateServiceName(s.Name); err != nil {
 		return err
@@ -382,7 +451,7 @@ func (h *networkHandler) AddService(w http.ResponseWriter, r *http.Request) {
 			return nil, http.StatusBadRequest, err
 		}
 		iface.Services = append(iface.Services, s)
-		return s, 0, nil
+		return serviceJSON{s, s.Ports()}, 0, nil
 	})
 }
 
@@ -402,7 +471,7 @@ func (h *networkHandler) PatchService(w http.ResponseWriter, r *http.Request) {
 				return nil, http.StatusBadRequest, err
 			}
 			iface.Services[i] = s
-			return s, 0, nil
+			return serviceJSON{s, s.Ports()}, 0, nil
 		}
 		return nil, http.StatusNotFound, errServiceNotFound
 	})
@@ -457,8 +526,12 @@ func (h *networkHandler) Firewall(w http.ResponseWriter, r *http.Request) {
 		q.Peers = append(q.Peers, fwcheck.PeerQuery{ID: p.ID, Addr: a.Addr().Unmap(), Admin: admin(a.Addr().Unmap())})
 	}
 	for _, s := range iface.Services {
-		if a, err := iface.ServiceTarget(s); err == nil && s.Port != 0 {
-			q.Services = append(q.Services, fwcheck.ServiceQuery{ID: s.ID, Target: netip.AddrPortFrom(a, s.Port)})
+		a, err := iface.ServiceTarget(s)
+		if err != nil {
+			continue
+		}
+		for _, p := range s.Ports() {
+			q.Services = append(q.Services, fwcheck.ServiceQuery{ID: s.ID, Target: netip.AddrPortFrom(a, p)})
 		}
 	}
 

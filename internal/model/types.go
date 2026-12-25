@@ -54,6 +54,16 @@ type Peer struct {
 	// config, not what the server routes to the peer (that is AllowedIPs).
 	RouteMode string `yaml:"route_mode,omitempty" json:"route_mode,omitempty"`
 	Routes    string `yaml:"routes,omitempty"     json:"routes,omitempty"`
+	// DNS of this peer's client config: nil = the interface's, "" = none.
+	DNS *string `yaml:"dns,omitempty" json:"dns,omitempty"`
+}
+
+// ClientDNS returns the DNS line of the client config of p ("" = none).
+func (iface *Interface) ClientDNS(p *Peer) string {
+	if p.DNS != nil {
+		return strings.TrimSpace(*p.DNS)
+	}
+	return strings.TrimSpace(iface.DNS)
 }
 
 // KeyOriginClient marks peers whose private key only the client knows.

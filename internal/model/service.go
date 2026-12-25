@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -35,13 +36,53 @@ type Service struct {
 	PeerID string `yaml:"peer_id"        json:"peer_id"`
 	// Address inside the VPN; "" = the peer's own tunnel address.
 	Address string `yaml:"address,omitempty" json:"address,omitempty"`
-	// Port is a TCP port; 0 = no port, the service is listed but not checked.
-	Port uint16 `yaml:"port,omitempty" json:"port,omitempty"`
+	// Port is the first TCP port; 0 = no port, the service is listed but not
+	// checked. MorePorts are the others. They are stored apart so that files
+	// written before a service could have more ports stay valid, and older
+	// versions can still read new files. Use Ports and SetPorts.
+	Port      uint16   `yaml:"port,omitempty"       json:"port,omitempty"`
+	MorePorts []uint16 `yaml:"more_ports,omitempty" json:"-"`
 }
 
-// MaxServices limits the services of one interface (each is checked by a
-// connection).
-const MaxServices = 100
+// Ports returns all TCP ports of the service, in the order they were given.
+func (s Service) Ports() []uint16 {
+	if s.Port == 0 {
+		return []uint16{}
+	}
+	return append([]uint16{s.Port}, s.MorePorts...)
+}
+
+// SetPorts replaces the ports; a port given twice counts once.
+func (s *Service) SetPorts(ports []int) error {
+	var list []uint16
+	for _, p := range ports {
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("port must be between 1 and 65535")
+		}
+		if !slices.Contains(list, uint16(p)) {
+			list = append(list, uint16(p))
+		}
+	}
+	if len(list) > MaxServicePorts {
+		return fmt.Errorf("at most %d ports per service", MaxServicePorts)
+	}
+	s.Port, s.MorePorts = 0, nil
+	if len(list) > 0 {
+		s.Port = list[0]
+	}
+	if len(list) > 1 {
+		s.MorePorts = list[1:]
+	}
+	return nil
+}
+
+// Limits of one interface. Each port is checked by a connection, so their
+// total is limited too.
+const (
+	MaxServices     = 100
+	MaxServicePorts = 20
+	MaxPorts        = 200
+)
 
 // ValidateServiceName accepts any printable text of 1 to 64 characters.
 func ValidateServiceName(s string) error {

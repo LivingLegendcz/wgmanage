@@ -322,15 +322,15 @@ PATCH  /api/v1/interfaces/{iface}                  # dns, route_mode, routes (v�
 GET    /api/v1/interfaces/{iface}/status           # live stats z kernelu
 GET    /api/v1/interfaces/{iface}/network          # peeři a služby se stavem (?check=1 = zkontrolovat služby hned)
 GET    /api/v1/interfaces/{iface}/firewall         # kontrola firewallu, jen pro tento interface
-POST   /api/v1/interfaces/{iface}/services         # přidat službu (name, type, peer_id, address, port)
+POST   /api/v1/interfaces/{iface}/services         # přidat službu (name, type, peer_id, address, ports)
 PATCH  /api/v1/interfaces/{iface}/services/{id}    # upravit / smazat službu
 DELETE /api/v1/interfaces/{iface}/services/{id}
 
 # Peers
 GET    /api/v1/interfaces/{iface}/peers
-POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta; route_mode, routes)
+POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta; route_mode, routes, dns)
 GET    /api/v1/interfaces/{iface}/peers/{id}
-PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, device
+PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, dns (null = podle interface), device
 DELETE /api/v1/interfaces/{iface}/peers/{id}
 POST   /api/v1/interfaces/{iface}/peers/{id}/enable
 POST   /api/v1/interfaces/{iface}/peers/{id}/disable
@@ -366,9 +366,8 @@ Přístupný na `https://10.10.0.1` (přes VPN tunel). Přihlášení přes API 
 | Funkce | Popis |
 |---|---|
 | Tabulka peerů | Live status online/offline, platnost, RX/TX, indikátor klíče 🔑/⚠ |
-| Přidat peera | Jméno, poznámka, platnost, režim směrování s vysvětlením chování |
-| Nastavení klientů | DNS a výchozí směrování interface |
-| Editovat peera | Přejmenovat, upravit poznámku, změnit platnost, rotovat klíče |
+| Přidat peera | Jméno, poznámka, platnost, režim směrování s vysvětlením chování, DNS |
+| Editovat peera | Přejmenovat, upravit poznámku, změnit platnost, směrování a DNS (zařízení pak potřebuje novou konfiguraci), rotovat klíče |
 | 🔗 Odkaz | Jednorázový HTTPS claim link (24h) — klíče si uživatel vygeneruje v prohlížeči, pak naskenuje QR nebo stáhne `.conf` |
 | Audit log | Záložka se všemi změnami a stavem hash řetězce |
 | 📧 Email | Odeslat claim link na e-mail (`.conf` + QR jen s `attach_config = true`) |
@@ -391,7 +390,7 @@ Překlady jsou v `internal/web/static/i18n.js` (web UI) a `internal/i18n/` (serv
 ## Směrování provozu klienta (route mode)
 
 Režim určuje řádek `AllowedIPs` v konfiguraci klienta, tedy co klient posílá do tunelu. Na serveru se nic nemění.
-Výchozí režim se nastaví u interface (web UI: „Nastavení klientů“), každý peer ho může přepsat.
+Výchozí režim se nastaví u interface (při jeho vytvoření, později přes API), každý peer ho může přepsat.
 Změna platí pro nově stažené konfigurace: kdo už `.conf` má, musí si stáhnout novou.
 
 | Režim | AllowedIPs | Chování |
@@ -451,7 +450,8 @@ peery nezačnou být nečinné hned. Dokud je interface dole, monitor nikoho jak
 Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí.
 
 - **Zařízení.** Všichni peeři se stavem a typem, který jim vybereš (telefon, router, …). Vypíšou se i peeři přidaní do WireGuardu ručně.
-- **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100. Přesměrování v routeru wgmanage nevidí, proto je
+- **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100.
+  Služba může mít víc TCP portů (`9100, 515`), každý se kontroluje a ukazuje zvlášť. Přesměrování v routeru wgmanage nevidí, proto je
   přidáváš ručně. Když je záložka otevřená, server nejvýš jednou za minutu otevře TCP port a hned ho zavře, nic neposílá (tiskárna by to
   vytiskla). Adresa musí vést k danému peerovi a server ji zkouší jen tehdy, když k ní jeho vlastní cesta vede přes WireGuard (jinak
   „nesměrováno“), takže nejde oslovit nic mimo VPN.

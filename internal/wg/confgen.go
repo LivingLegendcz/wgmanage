@@ -73,7 +73,8 @@ func RenderClientConf(iface *model.Interface, peer *model.Peer, sec *model.Secre
 	if sec == nil || sec.PrivateKey == "" {
 		return "", ErrNoPrivateKey
 	}
-	if err := validate.DNS(iface.DNS); err != nil {
+	dns := iface.ClientDNS(peer)
+	if err := validate.DNS(dns); err != nil {
 		return "", err
 	}
 	if err := validate.Endpoint(iface.Endpoint); err != nil {
@@ -82,7 +83,7 @@ func RenderClientConf(iface *model.Interface, peer *model.Peer, sec *model.Secre
 	d := clientData{
 		PrivateKey:      sec.PrivateKey,
 		AllowedIPs:      peer.PrimaryAddrIn(iface.Subnet),
-		DNS:             strings.TrimSpace(iface.DNS),
+		DNS:             dns,
 		ServerPublicKey: serverPubKey,
 		PresharedKey:    sec.PresharedKey,
 		Endpoint:        iface.Endpoint,

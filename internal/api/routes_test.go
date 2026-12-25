@@ -79,3 +79,55 @@ func TestRouteModesInConfig(t *testing.T) {
 		t.Fatalf("route-modes: %d %s", code, b)
 	}
 }
+
+// The DNS of a peer: not given = the interface's, "" = none, null = back to
+// the interface's.
+func TestPeerDNSInConfig(t *testing.T) {
+	ts, _, _, _ := setupTestServer(t)
+	base := ts.URL + "/api/v1/interfaces/wg0"
+	if code, b := doJSON(t, "PATCH", base, `{"dns":"10.10.0.1"}`); code != 200 {
+		t.Fatalf("patch iface: %d %s", code, b)
+	}
+	code, b := doJSON(t, "POST", base+"/peers", `{"name":"dns"}`)
+	if code != 200 {
+		t.Fatalf("add: %d %s", code, b)
+	}
+	var p model.Peer
+	json.Unmarshal(b, &p)
+	check := func(want string) {
+		t.Helper()
+		_, b := doJSON(t, "GET", base+"/peers/"+p.ID+"/config", "")
+		got := ""
+		for _, l := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(l, "DNS = "); ok {
+				got = v
+			}
+		}
+		if got != want {
+			t.Errorf("DNS %q, want %q", got, want)
+		}
+	}
+	check("10.10.0.1")
+	for _, c := range []struct{ body, want string }{
+		{`{"dns":"9.9.9.9, 1.1.1.1"}`, "9.9.9.9, 1.1.1.1"},
+		{`{"name":"dns2"}`, "9.9.9.9, 1.1.1.1"},
+		{`{"dns":""}`, ""},
+		{`{"dns":null}`, "10.10.0.1"},
+	} {
+		if code, b := doJSON(t, "PATCH", base+"/peers/"+p.ID, c.body); code != 200 {
+			t.Fatalf("%s: %d %s", c.body, code, b)
+		}
+		check(c.want)
+	}
+	for _, bad := range []string{`{"dns":"corp.lan"}`, `{"dns":5}`, `{"dns":"1.1.1.1\nPostUp = id"}`} {
+		if code, _ := doJSON(t, "PATCH", base+"/peers/"+p.ID, bad); code != 400 {
+			t.Errorf("%s: got %d, want 400", bad, code)
+		}
+	}
+	code, b = doJSON(t, "POST", base+"/peers", `{"name":"none","dns":""}`)
+	if code != 200 {
+		t.Fatalf("add: %d %s", code, b)
+	}
+	json.Unmarshal(b, &p)
+	check("")
+}

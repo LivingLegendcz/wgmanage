@@ -84,7 +84,6 @@
   <section id="view-peers" aria-labelledby="iface-title">
     <div class="iface-head" id="iface-head">
       <h1 id="iface-title" class="iface-name">—</h1>
-      <button class="btn btn-ghost btn-sm" data-action="open-iface-edit" id="iface-edit-btn" data-i18n="iface.client_settings">Client settings</button>
       <dl class="iface-meta" id="iface-meta"></dl>
     </div>
 
@@ -242,6 +241,15 @@
         <legend data-i18n="form.routing">Traffic routing</legend>
         <div id="new-peer-route" class="route-picker"></div>
       </fieldset>
+      <div class="field">
+        <label for="new-peer-dns"><span data-i18n="dns.label">DNS servers</span> <span class="optional" data-i18n="form.optional">optional</span></label>
+        <div class="chips" data-dns-for="new-peer-dns">
+          <button type="button" class="chip" data-dns="9.9.9.9">9.9.9.9 (Quad9)</button>
+          <button type="button" class="chip" data-dns="1.1.1.1">1.1.1.1 (Cloudflare)</button>
+        </div>
+        <input type="text" id="new-peer-dns" class="mono" autocomplete="off" spellcheck="false">
+        <p class="hint" data-i18n="dns.hint">When the VPN is on, the device asks these servers for names. Leave it empty to keep the device's own DNS.</p>
+      </div>
       <details class="advanced">
         <summary data-i18n="add.own_key">Own public key</summary>
         <div class="field">
@@ -309,7 +317,16 @@
       <legend data-i18n="form.routing">Traffic routing</legend>
       <div id="edit-peer-route" class="route-picker"></div>
     </fieldset>
-    <p class="hint" data-i18n="edit.route_hint">A routing change applies to newly downloaded configurations. The user must download it again (new link).</p>
+    <div class="field">
+      <label for="edit-peer-dns"><span data-i18n="dns.label">DNS servers</span> <span class="optional" data-i18n="form.optional">optional</span></label>
+      <div class="chips" data-dns-for="edit-peer-dns">
+        <button type="button" class="chip" data-dns="9.9.9.9">9.9.9.9 (Quad9)</button>
+        <button type="button" class="chip" data-dns="1.1.1.1">1.1.1.1 (Cloudflare)</button>
+      </div>
+      <input type="text" id="edit-peer-dns" class="mono" autocomplete="off" spellcheck="false">
+      <p class="hint" data-i18n="dns.hint">When the VPN is on, the device asks these servers for names. Leave it empty to keep the device's own DNS.</p>
+    </div>
+    <p class="hint" data-i18n="edit.route_hint">A routing or DNS change applies to newly downloaded configurations. The user must download it again (new link).</p>
     <p id="edit-peer-error" class="field-error" role="alert"></p>
     <div class="actions">
       <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
@@ -456,27 +473,6 @@
   </form>
 </dialog>
 
-<!-- ── Interface client settings ─────────────────────────────────── -->
-<dialog id="iface-edit-modal" class="modal modal-wide" aria-labelledby="iface-edit-title">
-  <form method="dialog" id="iface-edit-form" novalidate>
-    <h2 id="iface-edit-title"><span data-i18n="iface.client_settings">Client settings</span> <span class="muted" id="iface-edit-name"></span></h2>
-    <p class="lead" data-i18n="iface.edit_lead">Applies to configurations generated from now on. Anyone who already has a configuration must download a new one. A peer with its own mode keeps it.</p>
-    <div class="field">
-      <label for="iface-edit-dns"><span data-i18n="iface.dns">DNS for clients</span> <span class="optional" data-i18n="form.optional">optional</span></label>
-      <input type="text" id="iface-edit-dns" class="mono" placeholder="1.1.1.1" autocomplete="off">
-    </div>
-    <fieldset class="field">
-      <legend data-i18n="iface.default_routing">Default client routing</legend>
-      <div id="iface-edit-route" class="route-picker"></div>
-    </fieldset>
-    <p id="iface-edit-error" class="field-error" role="alert"></p>
-    <div class="actions">
-      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
-      <button type="submit" class="btn btn-primary" id="iface-edit-btn-save" data-i18n="common.save">Save</button>
-    </div>
-  </form>
-</dialog>
-
 <!-- ── Service behind a peer ──────────────────────────────────────── -->
 <dialog id="service-modal" class="modal" aria-labelledby="service-title">
   <form method="dialog" id="service-form" novalidate>
@@ -501,11 +497,11 @@
         <input type="text" id="service-address" class="mono" autocomplete="off" spellcheck="false">
       </div>
       <div class="field">
-        <label for="service-port" data-i18n="svc.port">TCP port</label>
-        <input type="number" id="service-port" class="mono" min="1" max="65535">
+        <label for="service-port" data-i18n="svc.port">TCP ports</label>
+        <input type="text" id="service-port" class="mono" autocomplete="off" spellcheck="false" placeholder="9100, 515">
       </div>
     </div>
-    <p class="hint" data-i18n="svc.hint">An empty address means the peer's own address. The check only opens the port and sends nothing, so a printer prints nothing.</p>
+    <p class="hint" data-i18n="svc.hint">An empty address means the peer's own address. Separate more ports with a comma. The check only opens them and sends nothing, so a printer prints nothing.</p>
     <p id="service-error" class="field-error" role="alert"></p>
     <div class="actions">
       <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
