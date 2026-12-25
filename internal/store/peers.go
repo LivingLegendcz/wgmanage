@@ -157,6 +157,13 @@ func (s *PeerStore) DeletePeer(ifaceName, peerID string) error {
 		}
 	}
 	iface.Peers = out
+	services := iface.Services[:0]
+	for _, sv := range iface.Services {
+		if sv.PeerID != peerID {
+			services = append(services, sv)
+		}
+	}
+	iface.Services = services
 	return atomicWriteFile(s.path, pf, 0644)
 }
 

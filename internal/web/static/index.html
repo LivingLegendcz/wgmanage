@@ -24,6 +24,17 @@
   <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
   <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></symbol>
+  <symbol id="d-phone" viewBox="0 0 16 16"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/></symbol>
+  <symbol id="d-computer" viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="7.5" rx="1"/><path d="M1 13h14"/></symbol>
+  <symbol id="d-server" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></symbol>
+  <symbol id="d-router" viewBox="0 0 16 16"><rect x="1.5" y="9" width="13" height="4.5" rx="1"/><path d="M4 11.25h.01M6.5 11.25h.01M11.5 9V5.5M9 4a3.5 3.5 0 0 1 5 0"/></symbol>
+  <symbol id="d-printer" viewBox="0 0 16 16"><path d="M4.5 6V2h7v4M4.5 12h-2V6h11v6h-2"/><path d="M4.5 9.5h7V14h-7z"/></symbol>
+  <symbol id="d-storage" viewBox="0 0 16 16"><ellipse cx="8" cy="3.75" rx="5.5" ry="2"/><path d="M2.5 3.75v8.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2v-8.5M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></symbol>
+  <symbol id="d-camera" viewBox="0 0 16 16"><rect x="1.5" y="4" width="9" height="8" rx="1"/><path d="M10.5 7 14.5 5v6l-4-2"/></symbol>
+  <symbol id="d-tv" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="9" rx="1"/><path d="M5 14h6"/></symbol>
+  <symbol id="d-home" viewBox="0 0 16 16"><path d="M2 7.5 8 2.5l6 5M3.5 6.5v7h9v-7"/></symbol>
+  <symbol id="d-web" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 1.8 2.7 3.8 2.7 6S10 12.2 8 14c-2-1.8-2.7-3.8-2.7-6S6 3.8 8 2"/></symbol>
+  <symbol id="d-other" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M6.2 6.3a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.7.5-.7 1M8 11.3h.01"/></symbol>
 </svg>
 
 <!-- Login -->
@@ -45,6 +56,7 @@
   <div class="wordmark"><span class="mark" aria-hidden="true"></span>wgmanage</div>
   <nav class="viewnav" aria-label="Sections" data-i18n-attr="aria-label:nav.sections">
     <button class="navlink" data-action="show-view" data-view="peers" aria-current="page" data-i18n="nav.peers">Peers</button>
+    <button class="navlink" data-action="show-view" data-view="network" data-i18n="nav.network">Network</button>
     <button class="navlink" data-action="show-view" data-view="audit" data-i18n="nav.audit">Audit log</button>
   </nav>
   <div class="topbar-right">
@@ -63,13 +75,13 @@
 </div>
 
 <main>
+  <div class="iface-bar" id="iface-bar">
+    <div class="iface-tabs" role="tablist" aria-label="WireGuard interface" id="iface-tabs"></div>
+    <button class="btn btn-ghost btn-sm" data-action="open-iface-add" data-i18n="iface.new">New interface</button>
+  </div>
+
   <!-- ── Peers ───────────────────────────────────────────────────── -->
   <section id="view-peers" aria-labelledby="iface-title">
-    <div class="iface-bar">
-      <div class="iface-tabs" role="tablist" aria-label="WireGuard interface" id="iface-tabs"></div>
-      <button class="btn btn-ghost btn-sm" data-action="open-iface-add" data-i18n="iface.new">New interface</button>
-    </div>
-
     <div class="iface-head" id="iface-head">
       <h1 id="iface-title" class="iface-name">—</h1>
       <button class="btn btn-ghost btn-sm" data-action="open-iface-edit" id="iface-edit-btn" data-i18n="iface.client_settings">Client settings</button>
@@ -122,6 +134,29 @@
     <div class="pager" id="pager"></div>
   </section>
 
+  <!-- ── Network: devices, services, firewall ────────────────────── -->
+  <section id="view-network" class="hidden" aria-labelledby="net-title">
+    <div class="net-head">
+      <h1 id="net-title" class="net-h" data-i18n="net.title">What is in the VPN</h1>
+      <div class="toolbar-right">
+        <button class="btn btn-ghost btn-sm" data-action="net-check" id="net-check-btn" data-i18n="net.check_now">Check now</button>
+        <button class="btn btn-primary btn-sm" data-action="open-service"><svg aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="net.add_service">Add a service</span></button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="grid net">
+        <thead><tr><th data-i18n="col.name">Name</th><th data-i18n="net.c_type">Type</th><th data-i18n="col.address">Address</th><th data-i18n="col.status">Status</th><th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th></tr></thead>
+        <tbody id="net-body"><tr><td colspan="5" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="net-head">
+      <h2 class="net-h" data-i18n="fw.title">Firewall for WireGuard</h2>
+      <p class="hint" data-i18n="fw.hint">Only what concerns this VPN. The panel reads the rules, it cannot change them.</p>
+    </div>
+    <div id="fw-body"></div>
+  </section>
+
   <!-- ── Audit ───────────────────────────────────────────────────── -->
   <section id="view-audit" class="hidden" aria-labelledby="audit-title">
     <div class="iface-head">
@@ -145,6 +180,7 @@
         <option value="claim." data-i18n="audit.k_claims">Config pickups</option>
         <option value="auth." data-i18n="audit.k_auth">Sign-ins</option>
         <option value="interface." data-i18n="audit.k_ifaces">Interfaces</option>
+        <option value="service." data-i18n="audit.k_services">Services</option>
       </select>
     </div>
     <div class="table-wrap">
@@ -437,6 +473,43 @@
     <div class="actions">
       <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
       <button type="submit" class="btn btn-primary" id="iface-edit-btn-save" data-i18n="common.save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ── Service behind a peer ──────────────────────────────────────── -->
+<dialog id="service-modal" class="modal" aria-labelledby="service-title">
+  <form method="dialog" id="service-form" novalidate>
+    <h2 id="service-title"></h2>
+    <p class="lead" data-i18n="svc.lead">For example a printer behind a router. The panel cannot find it by itself, because the router does the forwarding.</p>
+    <input type="hidden" id="service-id">
+    <div class="field">
+      <label for="service-name" data-i18n="col.name">Name</label>
+      <input type="text" id="service-name" maxlength="64" autocomplete="off" required>
+    </div>
+    <div class="field">
+      <label for="service-type" data-i18n="net.c_type">Type</label>
+      <select id="service-type"></select>
+    </div>
+    <div class="field">
+      <label for="service-peer" data-i18n="svc.peer">Through which peer</label>
+      <select id="service-peer"></select>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="service-address"><span data-i18n="svc.address">Address in the VPN</span> <span class="optional" data-i18n="form.optional">optional</span></label>
+        <input type="text" id="service-address" class="mono" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="service-port" data-i18n="svc.port">TCP port</label>
+        <input type="number" id="service-port" class="mono" min="1" max="65535">
+      </div>
+    </div>
+    <p class="hint" data-i18n="svc.hint">An empty address means the peer's own address. The check only opens the port and sends nothing, so a printer prints nothing.</p>
+    <p id="service-error" class="field-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" data-action="close-dialog" data-i18n="common.cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="service-btn" data-i18n="common.save">Save</button>
     </div>
   </form>
 </dialog>
