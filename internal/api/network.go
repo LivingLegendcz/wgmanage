@@ -46,6 +46,10 @@ const (
 	svcPeerOff   = "peer_offline" // not tried, the peer is not connected
 	svcUnchecked = "unchecked"    // no port given
 	svcInvalid   = "invalid"      // the address is not routed to the peer any more
+	// svcNotRouted: the kernel would send the check out of another interface
+	// than WireGuard (no route to the network behind the peer), so it is
+	// not made: it would test something outside the VPN.
+	svcNotRouted = "not_routed"
 )
 
 const (
@@ -68,10 +72,12 @@ type prober struct {
 	mu   sync.Mutex
 	last map[netip.AddrPort]probeResult
 	dial func(ctx context.Context, addr netip.AddrPort) error
+	// route returns the interface the kernel sends a packet to dst through.
+	route func(dst netip.Addr) (string, error)
 }
 
 func newProber() *prober {
-	return &prober{last: map[netip.AddrPort]probeResult{}, dial: func(ctx context.Context, addr netip.AddrPort) error {
+	return &prober{last: map[netip.AddrPort]probeResult{}, route: routeInterface, dial: func(ctx context.Context, addr netip.AddrPort) error {
 		c, err := (&net.Dialer{Timeout: probeTimeout, KeepAlive: -1}).DialContext(ctx, "tcp", addr.String())
 		if err != nil {
 			return err
@@ -80,8 +86,16 @@ func newProber() *prober {
 	}}
 }
 
-// check returns the states of the addresses, using results younger than maxAge.
-func (p *prober) check(ctx context.Context, addrs []netip.AddrPort, maxAge time.Duration) map[netip.AddrPort]probeResult {
+// viaTunnel reports whether a connection to dst leaves through iface. The
+// loopback interface also counts: the address is the server's own.
+func (p *prober) viaTunnel(iface string, dst netip.Addr) bool {
+	out, err := p.route(dst)
+	return err == nil && (out == iface || out == "lo")
+}
+
+// check returns the states of the addresses, using results younger than
+// maxAge. An address the kernel would not send through iface is not tried.
+func (p *prober) check(ctx context.Context, iface string, addrs []netip.AddrPort, maxAge time.Duration) map[netip.AddrPort]probeResult {
 	now := time.Now()
 	out := map[netip.AddrPort]probeResult{}
 	todo := map[netip.AddrPort]bool{}
@@ -109,6 +123,12 @@ func (p *prober) check(ctx context.Context, addrs []netip.AddrPort, maxAge time.
 			defer wait.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
+			if !p.viaTunnel(iface, a.Addr()) {
+				mu.Lock()
+				out[a] = probeResult{state: svcNotRouted, at: time.Now()}
+				mu.Unlock()
+				return
+			}
 			err := p.dial(ctx, a)
 			if ctx.Err() != nil {
 				return // the browser went away, says nothing about the service
@@ -250,7 +270,7 @@ func (h *networkHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("check") == "1" {
 			age = probeForced
 		}
-		res := h.probe.check(r.Context(), probe, age)
+		res := h.probe.check(r.Context(), name, probe, age)
 		for i, t := range targets {
 			if !t.IsValid() {
 				continue

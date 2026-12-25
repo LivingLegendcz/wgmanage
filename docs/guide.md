@@ -120,17 +120,27 @@ sudo ausearch -m avc -ts recent -c wg               # no denials
 A different `data_dir` needs the same labelling: `sudo semanage fcontext -a -e /var/lib/wgmanage /srv/wgmanage && sudo restorecon -R /srv/wgmanage`.
 
 **firewalld.** Set up NAT and forwarding in firewalld and leave `nat_interface` empty (iptables rules from `PostUp` would
-live outside firewalld). The `wg0` interface without its own zone falls into the default zone (`public`), so the admin UI
-on `10.10.0.1:443` has to be allowed, and only for admin peers:
+live outside firewalld). Give `wg0` a zone of its own. Do not put it into `public` with forwarding: firewalld forwards
+between all interfaces of a zone, so devices outside could then open connections into the VPN. The admin UI on
+`10.10.0.1:443` is allowed only for admin peers, and the way to the internet is a policy:
 
 ```bash
-sudo firewall-cmd --permanent --add-service=wireguard          # UDP 51820
+sudo firewall-cmd --permanent --add-service=wireguard          # UDP 51820 (in public)
 sudo firewall-cmd --permanent --add-masquerade                 # clients with AllowedIPs 0.0.0.0/0 out to the internet
-sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=10.10.0.2/32 destination address=10.10.0.1/32 port port=443 protocol=tcp accept'
+sudo firewall-cmd --permanent --new-zone=wireguard
+sudo firewall-cmd --permanent --zone=wireguard --change-interface=wg0
+sudo firewall-cmd --permanent --zone=wireguard --add-forward   # peers reach each other
+sudo firewall-cmd --permanent --zone=wireguard --add-rich-rule='rule family=ipv4 source address=10.10.0.2/32 destination address=10.10.0.1/32 port port=443 protocol=tcp accept'
+sudo firewall-cmd --permanent --new-policy=wireguard-out
+sudo firewall-cmd --permanent --policy=wireguard-out --add-ingress-zone=wireguard
+sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=public
+sudo firewall-cmd --permanent --policy=wireguard-out --set-target=ACCEPT
 sudo firewall-cmd --reload
 ```
 
-Keep the rich rules in line with `allowed_admin_cidrs`.
+Keep the rich rules in line with `allowed_admin_cidrs`. firewalld 0.9 or newer (RHEL 8.6+, RHEL 9). Each `--add-ingress-zone`
+and `--add-egress-zone` needs a command of its own. If NetworkManager manages `wg0` (`nmcli device` shows a connection
+for it), set the zone there instead: `sudo nmcli connection modify <connection> connection.zone wireguard`.
 
 **sudo.** `secure_path` does not contain `/usr/local/bin`; run the CLI under sudo with the full path: `sudo /usr/local/bin/wgmanage …`.
 
@@ -447,9 +457,11 @@ The **Network** tab shows what is in the VPN and whether the server's firewall l
 - **Devices.** Every peer with its state and a type you pick (phone, router, …). Peers that were added to WireGuard by hand are listed too.
 - **Services.** Things behind a peer, for example a printer behind a router that forwards port 9100. wgmanage cannot see the
   forwarding in the router, so you add them. While the tab is open, the server opens the TCP port at most once a minute and closes it again
-  without sending anything (a printer would print it). The address must be routed to the peer, so nothing outside the VPN can be contacted.
+  without sending anything (a printer would print it). The address must be routed to the peer, and the server checks it only when
+  its own route to it leads through WireGuard ("not routed" otherwise), so nothing outside the VPN can be contacted.
 - **Firewall.** Read-only answers for this interface: is the WireGuard port open, do peers reach each other, the internet and the services,
-  and who can open the panel (the firewall and `allowed_admin_cidrs` together). With firewalld, a blocked item shows the commands that allow it.
+  and who can open the panel (the firewall and `allowed_admin_cidrs` together), and that nothing from outside can open a connection into the VPN.
+  With firewalld, a blocked item shows the commands that allow it.
   Rules that do not concern the VPN never leave the server process.
 
 The check reads nftables over netlink (firewalld, ufw and iptables-nft all use it) and works out what happens to a packet. It needs only

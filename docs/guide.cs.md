@@ -119,17 +119,27 @@ sudo ausearch -m avc -ts recent -c wg               # žádné zamítnutí
 Jiný `data_dir` potřebuje stejné značení: `sudo semanage fcontext -a -e /var/lib/wgmanage /srv/wgmanage && sudo restorecon -R /srv/wgmanage`.
 
 **firewalld.** NAT a forwarding nastav ve firewalld a `nat_interface` nech prázdné (pravidla iptables z `PostUp` by žila
-mimo firewalld). Rozhraní `wg0` bez vlastní zóny spadá do výchozí zóny (`public`), takže admin UI na `10.10.0.1:443` je
-potřeba povolit, a to jen pro admin peery:
+mimo firewalld). Dej `wg0` vlastní zónu. Nedávej ho do `public` s přeposíláním: firewalld přeposílá mezi všemi
+rozhraními zóny, takže by pak zařízení zvenku mohla otevírat spojení do VPN. Admin UI na `10.10.0.1:443` povol jen
+admin peerům a cestu do internetu nastav politikou:
 
 ```bash
-sudo firewall-cmd --permanent --add-service=wireguard          # UDP 51820
+sudo firewall-cmd --permanent --add-service=wireguard          # UDP 51820 (v public)
 sudo firewall-cmd --permanent --add-masquerade                 # klienti s AllowedIPs 0.0.0.0/0 ven do internetu
-sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=10.10.0.2/32 destination address=10.10.0.1/32 port port=443 protocol=tcp accept'
+sudo firewall-cmd --permanent --new-zone=wireguard
+sudo firewall-cmd --permanent --zone=wireguard --change-interface=wg0
+sudo firewall-cmd --permanent --zone=wireguard --add-forward   # peeři na sebe vidí
+sudo firewall-cmd --permanent --zone=wireguard --add-rich-rule='rule family=ipv4 source address=10.10.0.2/32 destination address=10.10.0.1/32 port port=443 protocol=tcp accept'
+sudo firewall-cmd --permanent --new-policy=wireguard-out
+sudo firewall-cmd --permanent --policy=wireguard-out --add-ingress-zone=wireguard
+sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=public
+sudo firewall-cmd --permanent --policy=wireguard-out --set-target=ACCEPT
 sudo firewall-cmd --reload
 ```
 
-Rich rules drž ve shodě s `allowed_admin_cidrs`.
+Rich rules drž ve shodě s `allowed_admin_cidrs`. Potřebuje firewalld 0.9 nebo novější (RHEL 8.6+, RHEL 9). Každé
+`--add-ingress-zone` a `--add-egress-zone` musí být v samostatném příkazu. Pokud `wg0` spravuje NetworkManager
+(`nmcli device` u něj ukazuje připojení), nastav zónu tam: `sudo nmcli connection modify <připojení> connection.zone wireguard`.
 
 **sudo.** `secure_path` neobsahuje `/usr/local/bin`, CLI pod sudo spouštěj s cestou: `sudo /usr/local/bin/wgmanage …`.
 
@@ -443,9 +453,11 @@ Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí
 - **Zařízení.** Všichni peeři se stavem a typem, který jim vybereš (telefon, router, …). Vypíšou se i peeři přidaní do WireGuardu ručně.
 - **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100. Přesměrování v routeru wgmanage nevidí, proto je
   přidáváš ručně. Když je záložka otevřená, server nejvýš jednou za minutu otevře TCP port a hned ho zavře, nic neposílá (tiskárna by to
-  vytiskla). Adresa musí vést k danému peerovi, takže nejde oslovit nic mimo VPN.
+  vytiskla). Adresa musí vést k danému peerovi a server ji zkouší jen tehdy, když k ní jeho vlastní cesta vede přes WireGuard (jinak
+  „nesměrováno“), takže nejde oslovit nic mimo VPN.
 - **Firewall.** Odpovědi jen pro čtení a jen pro tento interface: jestli je otevřený port WireGuardu, jestli se peeři dostanou k sobě,
-  na internet a ke službám, a kdo otevře panel (firewall a `allowed_admin_cidrs` dohromady). S firewalld se u blokované položky ukážou
+  na internet a ke službám, kdo otevře panel (firewall a `allowed_admin_cidrs` dohromady) a že zvenku nejde otevřít spojení do VPN.
+  S firewalld se u blokované položky ukážou
   příkazy, které ji povolí. Pravidla, která se VPN netýkají, proces serveru nikdy neopustí.
 
 Kontrola čte nftables přes netlink (používá je firewalld, ufw i iptables-nft) a spočítá, co se stane s paketem. Stačí jí `CAP_NET_ADMIN`,

@@ -103,9 +103,12 @@ func TestFirewalldInterfaceWithoutZone(t *testing.T) {
 	wantResult(t, "wg port", r.check("wg_port").Result, Allowed)
 	p := r.check("peers")
 	wantResult(t, "peers", p.Result, Blocked)
-	if p.Level != LevelWarn || len(p.Fix) != 3 || p.Fix[0] != "sudo firewall-cmd --permanent --zone=public --change-interface=wg0" {
+	// Not into public: forwarding there would also let the outside in.
+	if p.Level != LevelWarn || len(p.Fix) == 0 || p.Fix[0] != "sudo firewall-cmd --permanent --new-zone=wireguard" ||
+		p.Fix[1] != "sudo firewall-cmd --permanent --zone=wireguard --change-interface=wg0" {
 		t.Errorf("peers: level %s fix %q", p.Level, p.Fix)
 	}
+	wantResult(t, "inbound", r.check("inbound").Result, Blocked)
 	wantResult(t, "printer", r.Services[0].Result, Blocked)
 	i := r.check("internet")
 	wantResult(t, "internet", i.Result, Allowed)
@@ -123,12 +126,53 @@ func TestFirewalldInterfaceWithoutZone(t *testing.T) {
 	}
 }
 
+// wg0 added to public with forwarding (what this check used to suggest):
+// peers reach each other, but so does everything that arrives on eth0.
 func TestFirewalldFixed(t *testing.T) {
-	r := fixture(t, "firewalld-fixed").Report(testQuery())
-	if r.Zone != "public" || r.ZoneDefault {
+	for _, f := range []string{"firewalld-fixed", "firewalld-shared"} {
+		r := fixture(t, f).Report(testQuery())
+		if r.Zone != "public" || r.ZoneDefault {
+			t.Errorf("%s: zone %s default %v", f, r.Zone, r.ZoneDefault)
+		}
+		in := r.check("inbound")
+		wantResult(t, f+" inbound", in.Result, Allowed)
+		if in.Level != LevelWarn || len(in.Fix) == 0 || in.Fix[0] != "sudo firewall-cmd --permanent --new-zone=wireguard" {
+			t.Errorf("%s inbound: %+v", f, in)
+		}
+		wantResult(t, f+" peers", r.check("peers").Result, Allowed)
+	}
+}
+
+// TestFirewalldOwnZone: the rules after running the suggested commands of
+// firewalld-shared on a real firewalld (2.1). Everything works, nothing gets
+// in from outside, and only the admins reach the panel.
+func TestFirewalldOwnZone(t *testing.T) {
+	r := fixture(t, "firewalld-own-zone").Report(testQuery())
+	if r.Zone != WireguardZone || r.ZoneDefault {
 		t.Errorf("zone %s default %v", r.Zone, r.ZoneDefault)
 	}
 	for _, c := range r.Checks {
+		want := Allowed
+		if c.ID == "inbound" {
+			want = Blocked
+		}
+		if c.Result != want || c.Level != LevelOK || len(c.Fix) != 0 {
+			t.Errorf("%+v", c)
+		}
+	}
+	wantResult(t, "nat", r.check("internet").NAT, Allowed)
+	wantResult(t, "printer", r.Services[0].Result, Allowed)
+	wantResult(t, "panel admin", r.panelFor("admin").Firewall, Allowed)
+	wantResult(t, "panel admin2", r.panelFor("admin2").Firewall, Allowed)
+	wantResult(t, "panel user", r.panelFor("user").Firewall, Blocked)
+}
+
+func TestFirewalldFixedOld(t *testing.T) {
+	r := fixture(t, "firewalld-fixed").Report(testQuery())
+	for _, c := range r.Checks {
+		if c.ID == "inbound" {
+			continue
+		}
 		if c.Result != Allowed || c.Level != LevelOK || len(c.Fix) != 0 {
 			t.Errorf("%+v", c)
 		}
@@ -140,7 +184,7 @@ func TestFirewalldFixed(t *testing.T) {
 // The report must not tell anything about the rest of the firewall: the
 // fixture also opens SSH and other services.
 func TestReportHidesOtherRules(t *testing.T) {
-	for _, f := range []string{"firewalld-server", "firewalld-fixed", "iptables-nft", "nftables"} {
+	for _, f := range []string{"firewalld-server", "firewalld-fixed", "firewalld-shared", "firewalld-own-zone", "iptables-nft", "nftables"} {
 		b, err := json.Marshal(fixture(t, f).Report(testQuery()))
 		if err != nil {
 			t.Fatal(err)

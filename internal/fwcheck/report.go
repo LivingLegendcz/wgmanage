@@ -187,7 +187,8 @@ func (rs *Ruleset) Report(q Query) Report {
 		if v6 {
 			key = "net.ipv6.conf.all.forwarding"
 		}
-		fwd.Fix = []string{fmt.Sprintf("echo '%s = 1' | sudo tee /etc/sysctl.d/99-wireguard.conf", key), "sudo sysctl --system"}
+		// A file of its own: tee replaces the whole file.
+		fwd.Fix = []string{fmt.Sprintf("echo '%s = 1' | sudo tee /etc/sysctl.d/90-wgmanage-forward.conf", key), "sudo sysctl --system"}
 	}
 
 	port := Check{ID: "wg_port", Port: q.ListenPort, Result: rs.Check(wgIn), Level: LevelOK}
@@ -199,12 +200,24 @@ func (rs *Ruleset) Report(q Query) Report {
 		port.Level = LevelInfo
 	}
 
+	// In firewalld, forwarding is allowed between the interfaces of one
+	// zone. When WireGuard shares a zone with the outside interface (or
+	// falls back to its zone), forwarding in that zone also lets traffic
+	// from outside into the VPN, so WireGuard gets a zone of its own.
+	sharedZone := rep.Zone != "" && (rep.ZoneDefault || rep.Zone == wanZone)
+	ownZone := func() []string {
+		if wanZone == "" || !plainName(q.Iface) {
+			return nil
+		}
+		return wireguardZone(q, wanZone, host)
+	}
+
 	peers := Check{ID: "peers", Level: LevelOK, Result: rs.Check(Packet{In: q.Iface, Out: q.Iface, V6: v6, Src: q.Subnet, Dst: q.Subnet})}
 	switch peers.Result {
 	case Blocked:
 		peers.Level = LevelWarn
-		if rep.ZoneDefault {
-			peers.Fix = firewallCmd(rep.Zone, "--change-interface="+q.Iface, "--add-forward")
+		if sharedZone {
+			peers.Fix = ownZone()
 		} else {
 			peers.Fix = firewallCmd(rep.Zone, "--add-forward")
 		}
@@ -213,6 +226,25 @@ func (rs *Ruleset) Report(q Query) Report {
 	}
 
 	rep.Checks = []Check{port, fwd, peers}
+
+	// Nothing from outside may open a connection into the VPN (replies to
+	// connections from the VPN are fine and not asked about here).
+	if q.WAN != "" {
+		in := Check{ID: "inbound", Level: LevelOK, Result: rs.Check(Packet{In: q.WAN, Out: q.Iface, V6: v6, Dst: q.Subnet})}
+		if !q.Forwarding {
+			in.Result = Blocked
+		}
+		switch in.Result {
+		case Allowed, Partial:
+			in.Level = LevelWarn
+			if sharedZone {
+				in.Fix = ownZone()
+			}
+		case Unknown:
+			in.Level = LevelInfo
+		}
+		rep.Checks = append(rep.Checks, in)
+	}
 	if q.WAN != "" {
 		inet := Check{ID: "internet", Level: LevelInfo}
 		inet.Result, inet.NAT = rs.CheckNAT(Packet{In: q.Iface, Out: q.WAN, V6: v6, Src: q.Subnet})
@@ -289,6 +321,45 @@ func (rs *Ruleset) Report(q Query) Report {
 		}
 	}
 	return rep
+}
+
+// WireguardZone and WireguardPolicy name what wireguardZone creates.
+const (
+	WireguardZone   = "wireguard"
+	WireguardPolicy = "wireguard-out"
+)
+
+// wireguardZone moves the WireGuard interface into a zone of its own:
+// forwarding between peers stays inside it, the way out to wanZone is a
+// policy, and nothing from wanZone gets in. Admin peers keep their access
+// to the panel, which a rich rule in the old zone no longer gives them.
+func wireguardZone(q Query, wanZone string, host func(netip.Addr) netip.Prefix) []string {
+	cmd := func(f string, a ...any) string { return "sudo firewall-cmd --permanent " + fmt.Sprintf(f, a...) }
+	out := []string{
+		cmd("--new-zone=%s", WireguardZone),
+		cmd("--zone=%s --change-interface=%s", WireguardZone, q.Iface),
+		cmd("--zone=%s --add-forward", WireguardZone),
+	}
+	if q.Panel.IsValid() {
+		for _, p := range q.Peers {
+			if !p.Admin {
+				continue
+			}
+			fam := "ipv4"
+			if p.Addr.Is6() {
+				fam = "ipv6"
+			}
+			out = append(out, cmd("--zone=%s --add-rich-rule='rule family=%s source address=%s destination address=%s port port=%d protocol=tcp accept'",
+				WireguardZone, fam, host(p.Addr), host(q.Panel.Addr()), q.Panel.Port()))
+		}
+	}
+	return append(out,
+		cmd("--new-policy=%s", WireguardPolicy),
+		cmd("--policy=%s --add-ingress-zone=%s", WireguardPolicy, WireguardZone),
+		cmd("--policy=%s --add-egress-zone=%s", WireguardPolicy, wanZone),
+		cmd("--policy=%s --set-target=ACCEPT", WireguardPolicy),
+		"sudo firewall-cmd --reload",
+	)
 }
 
 // Forwarding reports whether the kernel forwards packets that arrive on iface.
