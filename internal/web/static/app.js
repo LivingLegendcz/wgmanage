@@ -1221,7 +1221,7 @@ const FW_CLASS = { ok: 'open', warn: 'warn', info: 'none' };
 function fixHtml(key, x, open) {
   const cmds = x.fix || [];
   if (!cmds.length && !x.fix_config) return '';
-  return `<details class="fix" data-fix="${escHtml(key)}"${open.has(key) ? ' open' : ''}><summary>${t('fw.fix')}</summary>
+  return `<details class="fix" data-fix="${escHtml(key)}"${open.has(key) ? ' open' : ''}><summary>${t(x.fix_label || 'fw.fix')}</summary>
     ${cmds.length ? `<div class="copy-field"><pre>${escHtml(cmds.join('\n'))}</pre><button class="btn btn-ghost btn-sm" data-action="copy-fix">${t('common.copy')}</button></div>` : ''}
     ${x.fix_config ? `<p>${t('fw.fix_config', { cidr: escHtml(x.fix_config) })}</p>` : ''}</details>`;
 }
@@ -1236,7 +1236,10 @@ function renderFirewall() {
   const checks = fw.checks.map(c => {
     let x = c, note = c.result === 'allowed' ? '' : t(c.result === 'blocked' ? `fw.x_${c.id}` : 'fw.x_' + c.result);
     // Here "blocked" is the good answer: nothing from outside gets into the VPN.
-    if (c.id === 'inbound') note = c.result === 'blocked' ? '' : t(c.result === 'allowed' ? 'fw.x_inbound' : 'fw.x_' + c.result);
+    if (c.id === 'inbound') {
+      x = { ...c, result: { allowed: 'open', blocked: 'closed' }[c.result] || c.result, fix_label: 'fw.fix_close' };
+      note = c.result === 'blocked' ? '' : t(c.result === 'unknown' ? 'fw.x_unknown' : 'fw.x_inbound');
+    }
     if (c.id === 'internet' && c.result === 'allowed' && c.nat !== 'allowed') { x = { ...c, result: c.nat === 'blocked' ? 'no_nat' : 'unknown' }; note = t('fw.x_nat'); }
     return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);
   });
