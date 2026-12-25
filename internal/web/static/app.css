@@ -342,12 +342,15 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
 }
 @media (max-width: 760px) {
   body { font-size: 15px; }
-  .topbar { gap: 4px; padding: 0 12px; }
+  /* Two rows: with three sections the longer languages do not fit in one. */
+  .topbar { gap: 0 4px; padding: 0 12px; height: auto; flex-wrap: wrap; }
+  .topbar .topbar-right { height: 44px; }
+  .topbar .viewnav { order: 1; flex: 1 0 100%; height: 38px; margin-left: -7px; }
+  .bulkbar { top: 90px; }
   .topbar .navlink { padding: 0 7px; white-space: nowrap; }
   .topbar .navlink[aria-current="page"]::after { left: 7px; right: 7px; }
   .topbar .topbar-right { gap: 2px; }
   .topbar .lang-select { width: 62px; padding: 2px 4px; }
-  .topbar .wordmark { font-size: 0; gap: 0; }
   .refresh-state, .topbar-right .btn-ghost[data-action="download-backup"] { display: none; }
   main { padding: 14px 12px 64px; }
   .iface-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
@@ -411,3 +414,57 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
 /* Language switcher (top bar and login box). */
 .lang-select { min-height: 28px; padding: 2px 24px 2px 8px; font-size: 12.5px; }
 .login-lang { display: flex; justify-content: flex-end; margin-top: 14px; }
+
+/* Network view: devices with their services, then the firewall answers. */
+.net-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 12px; }
+.table-wrap + .net-head { margin-top: 36px; }
+.net-h { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.net-head .hint { margin: 0; }
+.net-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.net-name svg { color: var(--ink-2); }
+.net-name b { font-weight: 600; overflow-wrap: anywhere; }
+.net-svc .net-name { padding-left: 26px; }
+.net-svc .net-name b { font-weight: 500; }
+.net-sub { font-size: 12px; color: var(--ink-3); }
+.net select { margin-left: -11px; field-sizing: content; min-height: 28px; padding: 2px 24px 2px 6px; font-size: 12.5px; border-color: transparent; background-color: transparent; }
+.net select:hover { border-color: var(--line); }
+.st-open { color: var(--ok); font-weight: 600; }
+.st-open::before { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+.st-fail { color: var(--bad); font-weight: 600; }
+.st-fail::before { background: var(--bad); border-radius: 1px; }
+.st-warn { color: var(--warn); font-weight: 600; }
+.st-warn::before { background: var(--warn); border-radius: 1px; }
+.st-none { color: var(--ink-3); }
+.st-none::before { background: transparent; border: 1.5px solid var(--idle); }
+.fw-list { list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.fw-list > li { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 16px; padding: 11px 14px; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+.fw-list > li > .st { align-self: start; }
+.fw-list > li:last-child { border-bottom: 0; }
+.fw-list strong { font-weight: 600; }
+.fw-note { font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
+.fw-meta { font-size: 13px; color: var(--ink-2); margin-bottom: 10px; }
+.fw-sub { font-size: 14px; font-weight: 600; margin: 22px 0 8px; }
+.fix summary { cursor: pointer; font-size: 12.5px; color: var(--focus); margin-top: 6px; }
+.fix .copy-field { margin-top: 8px; }
+.fix pre { flex: 1; min-width: 0; padding: 8px 10px; background: var(--sunk); border: 1px solid var(--line-soft); border-radius: var(--r); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fix p { font-size: 12.5px; color: var(--ink-2); margin-top: 8px; }
+@media (max-width: 760px) {
+  .net thead { display: none; }
+  .net, .net tbody { display: block; }
+  .net tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 12px; margin-bottom: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+  .net tr.net-svc { margin-left: 18px; }
+  .net-svc .net-name { padding-left: 0; }
+  .net td { display: block; padding: 0; border: 0; background: none !important; }
+  .net td.n-name { grid-column: 1; }
+  .net td.n-state { grid-column: 2; grid-row: 1; text-align: right; }
+  .net td.n-addr { grid-column: 1; align-self: center; }
+  .net td.n-type { grid-column: 2; grid-row: 2; text-align: right; }
+  .net .net-svc td.n-type { display: none; } /* the icon says it */
+  .net td.col-actions { grid-column: 2; width: auto; }
+  .net td.col-actions:empty { display: none; }
+  .net td.state-cell { grid-column: 1 / -1; }
+  .net select { margin: 0; }
+  .net-head .toolbar-right { margin-left: 0; }
+  .fw-list > li { grid-template-columns: 1fr; }
+  .fix .copy-field { flex-direction: column; }
+}

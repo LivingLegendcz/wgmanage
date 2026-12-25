@@ -43,6 +43,9 @@ type Options struct {
 	// reachable from the internet. Empty = derived from the request.
 	PublicBaseURL string
 	TokenTTL      time.Duration
+	// PanelAddr is the listen address of the admin UI (server.listen_https),
+	// for the firewall check.
+	PanelAddr string
 
 	SMTP    config.SMTPConfig
 	Threema config.ThreemaConfig
@@ -181,6 +184,8 @@ func (s *Server) Handler() http.Handler {
 	ph.activity, ph.idleAfter = s.o.Activity, s.o.IdleAfter
 	sh := NewSendHandler(s.o.Peers, s.o.Secrets, s.o.Tokens, s.o.Mgr, s.o.SMTP, s.o.Threema, s.o.PublicBaseURL, s.o.MasterSecret, s.o.TokenTTL)
 
+	nh := newNetworkHandler(s.o)
+
 	a := func(action string, fields ...[]string) func(http.Handler) http.Handler {
 		spec := auditSpec{action: action}
 		if len(fields) > 0 {
@@ -200,10 +205,17 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/route-modes", RouteModes)
 		r.Get("/interfaces/{iface}/status", ih.Status)
 
+		r.Get("/interfaces/{iface}/network", nh.Overview)
+		r.Get("/interfaces/{iface}/firewall", nh.Firewall)
+		serviceFields := []string{"name", "type", "peer_id", "address", "port"}
+		r.With(a("service.create", serviceFields, []string{"id"})).Post("/interfaces/{iface}/services", nh.AddService)
+		r.With(a("service.update", serviceFields)).Patch("/interfaces/{iface}/services/{service}", nh.PatchService)
+		r.With(a("service.delete")).Delete("/interfaces/{iface}/services/{service}", nh.DeleteService)
+
 		r.Get("/interfaces/{iface}/peers", ph.List)
-		r.With(a("peer.create", []string{"name", "expires_at", "public_key", "route_mode", "routes"}, []string{"id", "allowed_ips", "public_key"})).Post("/interfaces/{iface}/peers", ph.Add)
+		r.With(a("peer.create", []string{"name", "expires_at", "public_key", "route_mode", "routes", "device"}, []string{"id", "allowed_ips", "public_key"})).Post("/interfaces/{iface}/peers", ph.Add)
 		r.Get("/interfaces/{iface}/peers/{peer}", ph.Get)
-		r.With(a("peer.update", []string{"name", "enabled", "notes", "expires_at", "route_mode", "routes"})).Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
+		r.With(a("peer.update", []string{"name", "enabled", "notes", "expires_at", "route_mode", "routes", "device"})).Patch("/interfaces/{iface}/peers/{peer}", ph.Patch)
 		r.With(a("peer.delete")).Delete("/interfaces/{iface}/peers/{peer}", ph.Delete)
 		r.With(a("peer.enable")).Post("/interfaces/{iface}/peers/{peer}/enable", ph.Enable)
 		r.With(a("peer.disable")).Post("/interfaces/{iface}/peers/{peer}/disable", ph.Disable)

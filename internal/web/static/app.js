@@ -28,6 +28,8 @@ const S = {
   drawerId: '',
   lastOk: 0,
   loadError: '',
+  net: null,           // GET …/network
+  fw: null,            // GET …/firewall
   audit: { entries: [], verify: null, limit: 200, page: 0 },
   loading: false,
 };
@@ -219,22 +221,23 @@ function start() {
   loadInterfaces();
 }
 
-// ── Routing (#peers/wg0, #audit) ──────────────────────────────────────────
+// ── Routing (#peers/wg0, #network/wg0, #audit) ──────────────────────────────────────────
 
+const VIEWS = ['peers', 'network', 'audit'];
 function readHash() {
   const [v, i] = location.hash.slice(1).split('/');
-  if (v === 'audit' || v === 'peers') S.view = v;
+  if (VIEWS.includes(v)) S.view = v;
   if (i) S.iface = decodeURIComponent(i);
 }
 function writeHash() {
-  const h = '#' + (S.view === 'audit' ? 'audit' : 'peers' + (S.iface ? '/' + encodeURIComponent(S.iface) : ''));
+  const h = '#' + (S.view === 'audit' ? 'audit' : S.view + (S.iface ? '/' + encodeURIComponent(S.iface) : ''));
   if (location.hash !== h) history.replaceState(null, '', h);
 }
 
 function showView(view, quiet) {
   S.view = view;
-  $('view-peers').classList.toggle('hidden', view !== 'peers');
-  $('view-audit').classList.toggle('hidden', view !== 'audit');
+  VIEWS.forEach(v => $('view-' + v).classList.toggle('hidden', view !== v));
+  $('iface-bar').classList.toggle('hidden', view === 'audit');
   document.querySelectorAll('.navlink').forEach(b => {
     if (b.dataset.view === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
@@ -269,8 +272,13 @@ async function loadInterfaces() {
   setPref('iface', S.iface);
   renderIfaceTabs();
   writeHash();
-  if (S.view === 'peers') loadPeers();
-  else loadAudit();
+  loadView();
+}
+
+function loadView() {
+  if (S.view === 'audit') loadAudit();
+  else if (S.view === 'network') loadNetwork();
+  else loadPeers();
 }
 
 async function loadPeers() {
@@ -1098,6 +1106,190 @@ async function addIface(e) {
   finally { done(); }
 }
 
+// ── Network: devices, services, firewall ──────────────────────────────────
+
+const DEVICES = ['phone', 'computer', 'server', 'router', 'printer', 'storage', 'camera', 'tv', 'home', 'web', 'other'];
+const DEVICE_PORT = { printer: 9100, storage: 445, camera: 554, web: 443 };
+const ifacePath = rest => `/interfaces/${encodeURIComponent(S.iface)}${rest}`;
+const deviceIcon = d => `<svg aria-hidden="true"><use href="#d-${DEVICES.includes(d) ? d : 'other'}"/></svg>`;
+const deviceOptions = cur => ['', ...DEVICES].map(d => `<option value="${d}"${d === (cur || '') ? ' selected' : ''}>${escHtml(t('dev.' + (d || 'none')))}</option>`).join('');
+
+async function loadNetwork(check) {
+  if (!S.iface) { renderNetwork(); return; }
+  const iface = S.iface;
+  try {
+    const [net, fw] = await Promise.all([apiJSON(ifacePath('/network' + (check ? '?check=1' : ''))), apiJSON(ifacePath('/firewall'))]);
+    if (iface !== S.iface) return; // switched meanwhile
+    S.net = net; S.fw = fw;
+    S.lastOk = Date.now();
+    setConnError('');
+  } catch (e) {
+    if (e instanceof AuthError) return;
+    setConnError(errText(e));
+  }
+  // Do not close a type list the user has just opened.
+  if (!$('net-body').contains(document.activeElement) || document.activeElement.tagName !== 'SELECT') renderNetwork();
+  renderRefreshState();
+}
+
+async function checkNow(btn) {
+  const done = busy(btn, t('net.checking'));
+  await loadNetwork(true);
+  done();
+}
+
+const stTag = (cls, text, title = '') => `<span class="st st-${cls}"${title ? ` title="${escHtml(title)}"` : ''}>${escHtml(text)}</span>`;
+const SVC_CLASS = { open: 'open', closed: 'fail', no_reply: 'fail', invalid: 'fail', peer_offline: 'none', unchecked: 'none' };
+
+function renderNetwork() {
+  const body = $('net-body');
+  if (!S.net) {
+    body.innerHTML = `<tr><td colspan="5" class="state-cell">${S.iface ? (S.loadError ? escHtml(S.loadError) : t('common.loading')) : t('iface.none')}</td></tr>`;
+    $('fw-body').innerHTML = '';
+    return;
+  }
+  const { peers, services } = S.net;
+  const svcRow = s => `<tr class="net-svc">
+      <td class="n-name"><div class="net-name">${deviceIcon(s.type)}<div><b>${escHtml(s.name)}</b>${s.checked_at ? `<div class="net-sub">${escHtml(t('net.checked', { ago: ago(s.checked_at) }))}</div>` : ''}</div></div></td>
+      <td class="n-type">${escHtml(t('dev.' + (s.type || 'none')))}</td>
+      <td class="n-addr ip">${escHtml(s.target || s.address)}</td>
+      <td class="n-state">${stTag(SVC_CLASS[s.state] || 'none', t('svc.s_' + s.state), hasT('svc.x_' + s.state) ? t('svc.x_' + s.state) : '')}</td>
+      <td class="col-actions"><div class="row-actions">
+        <button class="btn btn-ghost btn-sm" data-action="open-service" data-id="${escHtml(s.id)}">${t('d.edit')}</button>
+        <button class="btn btn-danger-ghost btn-sm" data-action="delete-service" data-id="${escHtml(s.id)}">${t('common.delete')}</button>
+      </div></td></tr>`;
+  const rows = [...peers].sort((a, b) => (a.unmanaged ? 1 : 0) - (b.unmanaged ? 1 : 0) || (a.name || '').localeCompare(b.name || '', LANG, { numeric: true })).map(p => {
+    const st = !p.active ? 'disabled' : p.online ? 'online' : 'offline';
+    const sub = [
+      p.unmanaged ? t('net.unmanaged_text') : '',
+      p.networks ? t('net.networks', { list: p.networks.join(', ') }) : '',
+      !p.online && p.last_seen ? t('net.last_seen', { ago: ago(p.last_seen) }) : '',
+    ].filter(Boolean).map(x => `<div class="net-sub">${escHtml(x)}</div>`).join('');
+    const name = p.unmanaged ? t('net.unmanaged') : p.name;
+    return `<tr>
+      <td class="n-name"><div class="net-name">${deviceIcon(p.device)}<div><b>${escHtml(name)}</b>${sub}</div></div></td>
+      <td class="n-type">${p.unmanaged ? '' : `<select data-device="${escHtml(p.id)}" aria-label="${escHtml(t('net.type_of', { name }))}">${deviceOptions(p.device)}</select>`}</td>
+      <td class="n-addr ip">${escHtml(p.address)}</td>
+      <td class="n-state">${stTag(st, stateLabel(st))}</td>
+      <td class="col-actions"></td></tr>`
+      + (p.id ? services.filter(s => s.peer_id === p.id).map(svcRow).join('') : '');
+  });
+  const known = new Set(peers.map(p => p.id));
+  body.innerHTML = rows.concat(services.filter(s => !known.has(s.peer_id)).map(svcRow)).join('')
+    || `<tr><td colspan="5" class="state-cell"><strong>${t('peers.empty', { iface: escHtml(S.iface) })}</strong></td></tr>`;
+  renderFirewall();
+}
+
+async function setDevice(sel) {
+  const id = sel.dataset.device;
+  sel.blur();
+  try {
+    await apiJSON(peerPath(id), { method: 'PATCH', body: JSON.stringify({ device: sel.value }) });
+    toast(t('common.saved'));
+  } catch (e) { if (errText(e)) toast(errText(e), true); }
+  loadNetwork();
+}
+
+const FW_CLASS = { ok: 'open', warn: 'warn', info: 'none' };
+// fixHtml shows how to repair something: commands and / or a config entry.
+function fixHtml(key, x, open) {
+  const cmds = x.fix || [];
+  if (!cmds.length && !x.fix_config) return '';
+  return `<details class="fix" data-fix="${escHtml(key)}"${open.has(key) ? ' open' : ''}><summary>${t('fw.fix')}</summary>
+    ${cmds.length ? `<div class="copy-field"><pre>${escHtml(cmds.join('\n'))}</pre><button class="btn btn-ghost btn-sm" data-action="copy-fix">${t('common.copy')}</button></div>` : ''}
+    ${x.fix_config ? `<p>${t('fw.fix_config', { cidr: escHtml(x.fix_config) })}</p>` : ''}</details>`;
+}
+
+function renderFirewall() {
+  const el = $('fw-body'), fw = S.fw;
+  if (!fw) { el.innerHTML = ''; return; }
+  if (!fw.available) { el.innerHTML = `<ul class="fw-list"><li>${stTag('none', t('fw.r_unknown'))}<div>${t('fw.unavailable')}</div></li></ul>`; return; }
+  const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.fix));
+  const row = (key, x, title, note) => `<li>${stTag(FW_CLASS[x.level], t('fw.r_' + x.result))}<div><strong>${escHtml(title)}</strong>
+    ${note ? `<div class="fw-note">${note}</div>` : ''}${fixHtml(key, x, open)}</div></li>`;
+  const checks = fw.checks.map(c => {
+    let x = c, note = c.result === 'allowed' ? '' : t(c.result === 'blocked' ? `fw.x_${c.id}` : 'fw.x_' + c.result);
+    if (c.id === 'internet' && c.result === 'allowed' && c.nat !== 'allowed') { x = { ...c, result: c.nat === 'blocked' ? 'no_nat' : 'unknown' }; note = t('fw.x_nat'); }
+    return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);
+  });
+  const svcs = fw.services.map(c => {
+    const s = S.net.services.find(x => x.id === c.id);
+    return s ? row('s' + c.id, c, t('fw.c_service', { name: s.name, target: s.target }), c.result === 'allowed' ? '' : t(c.result === 'blocked' ? 'fw.x_service' : 'fw.x_' + c.result)) : '';
+  });
+  const name = id => (S.net.peers.find(p => p.id === id) || {}).name || id;
+  const panel = fw.panel.peers.map(p => {
+    const res = !p.config || p.firewall === 'blocked' ? 'no' : p.firewall === 'allowed' ? 'yes' : 'maybe';
+    const why = p.config && p.firewall === 'allowed' ? '' : [
+      p.firewall === 'blocked' ? t('fw.p_firewall') : p.firewall !== 'allowed' ? t('fw.x_' + p.firewall) : '',
+      p.config ? '' : t('fw.p_config')].filter(Boolean).join(' ');
+    return `<li>${stTag(FW_CLASS[p.level], t('fw.p_' + res))}<div><strong>${escHtml(name(p.id))}</strong> <span class="ip">${escHtml(p.address)}</span>
+      ${why ? `<div class="fw-note">${why}</div>` : ''}${fixHtml('p' + p.id, p, open)}</div></li>`;
+  });
+  const meta = [
+    fw.backend === 'none' ? t('fw.none') : '',
+    fw.zone ? t(fw.zone_default ? 'fw.zone_default' : 'fw.zone', { iface: escHtml(S.iface), zone: escHtml(fw.zone) }) : '',
+    fw.legacy ? t('fw.legacy') : '',
+  ].filter(Boolean);
+  el.innerHTML = `${meta.map(m => `<p class="fw-meta">${m}</p>`).join('')}
+    <ul class="fw-list">${checks.concat(svcs).join('')}</ul>
+    ${panel.length ? `<h3 class="fw-sub">${t('fw.panel', { address: escHtml(fw.panel.address) })}</h3><ul class="fw-list">${panel.join('')}</ul>` : ''}`;
+}
+
+function openService(id) {
+  if (!S.net) return;
+  const s = S.net.services.find(x => x.id === id) || {};
+  const peers = S.net.peers.filter(p => p.id);
+  if (!peers.length) { toast(t('svc.need_peer'), true); return; }
+  $('service-id').value = s.id || '';
+  $('service-title').textContent = t(s.id ? 'svc.edit' : 'net.add_service');
+  $('service-name').value = s.name || '';
+  $('service-type').innerHTML = deviceOptions(s.type);
+  const router = peers.find(p => p.device === 'router');
+  const cur = s.peer_id || (router || peers[0]).id;
+  $('service-peer').innerHTML = peers.map(p => `<option value="${escHtml(p.id)}"${p.id === cur ? ' selected' : ''}>${escHtml(p.name)} (${escHtml(p.address)})</option>`).join('');
+  $('service-address').value = s.address || '';
+  $('service-port').value = s.port || '';
+  $('service-error').textContent = '';
+  servicePeerChanged();
+  openDialog('service-modal');
+  $('service-name').focus();
+}
+function servicePeerChanged() {
+  const p = S.net.peers.find(x => x.id === $('service-peer').value);
+  $('service-address').placeholder = p ? p.address : '';
+}
+function suggestPort() {
+  const port = $('service-port');
+  if (!port.value || Object.values(DEVICE_PORT).includes(+port.value)) port.value = DEVICE_PORT[$('service-type').value] || '';
+}
+
+async function saveService(e) {
+  e.preventDefault();
+  const id = $('service-id').value;
+  const name = $('service-name').value.trim();
+  if (!name) { $('service-error').textContent = t('form.name_required'); $('service-name').focus(); return; }
+  const body = { name, type: $('service-type').value, peer_id: $('service-peer').value,
+    address: $('service-address').value.trim(), port: +$('service-port').value || 0 };
+  const done = busy($('service-btn'), t('common.saving'));
+  try {
+    await apiJSON(ifacePath('/services' + (id ? '/' + encodeURIComponent(id) : '')), { method: id ? 'PATCH' : 'POST', body: JSON.stringify(body) });
+    closeDialog('service-modal');
+    toast(t('common.saved'));
+    loadNetwork();
+  } catch (err) { $('service-error').textContent = errText(err); }
+  finally { done(); }
+}
+
+async function deleteService(id) {
+  const s = S.net && S.net.services.find(x => x.id === id);
+  if (!s || !await confirmBox({ title: t('delete.q', { name: s.name }), body: t('svc.delete_body'), ok: t('common.delete'), danger: true })) return;
+  try {
+    await apiJSON(ifacePath('/services/' + encodeURIComponent(id)), { method: 'DELETE' });
+    toast(t('delete.done', { name: s.name }));
+  } catch (e) { if (errText(e)) toast(errText(e), true); }
+  loadNetwork();
+}
+
 // ── Audit log ─────────────────────────────────────────────────────────────
 
 // Human labels of audit actions: catalog keys "audit.<action>".
@@ -1164,7 +1356,7 @@ function renderAudit() {
 
 const actions = {
   'show-view': el => showView(el.dataset.view),
-  'pick-iface': el => { S.iface = el.dataset.iface; setPref('iface', S.iface); S.selected.clear(); S.page = 0; S.peers = []; S.byId = new Map(); renderIfaceTabs(); renderPeers(); writeHash(); loadPeers(); },
+  'pick-iface': el => { S.iface = el.dataset.iface; setPref('iface', S.iface); S.selected.clear(); S.page = 0; S.peers = []; S.byId = new Map(); S.net = S.fw = null; renderIfaceTabs(); renderPeers(); renderNetwork(); writeHash(); loadView(); },
   'refresh': () => refresh(),
   'toggle-theme': () => toggleTheme(),
   'logout': () => logout(),
@@ -1176,6 +1368,10 @@ const actions = {
   'audit-page': el => { S.audit.page += +el.dataset.delta; renderAudit(); },
   'audit-more': () => { S.audit.limit = Math.min(10000, S.audit.limit + 1000); loadAudit(); },
   'open-add': () => openAdd(),
+  'open-service': el => openService(el.dataset.id),
+  'delete-service': el => deleteService(el.dataset.id),
+  'net-check': el => checkNow(el),
+  'copy-fix': el => copyText(el.parentElement.querySelector('pre').textContent, el),
   'open-iface-add': () => openIfaceAdd(),
   'open-iface-edit': () => openIfaceEdit(),
   'open-detail': el => openDetail(el.dataset.id),
@@ -1210,6 +1406,7 @@ function setLanguage(lang) {
   renderPeers();
   if ($('peer-drawer').open) renderDrawer();
   if (S.view === 'audit') renderAudit();
+  renderNetwork();
   renderRefreshState();
   loadRouteModes().then(() => {
     renderIfaceHead();
@@ -1281,6 +1478,10 @@ document.addEventListener('DOMContentLoaded', () => {
   $('extend-form').addEventListener('submit', applyExtend);
   $('email-form').addEventListener('submit', e => send('email', e));
   $('threema-form').addEventListener('submit', e => send('threema', e));
+  $('service-form').addEventListener('submit', saveService);
+  $('service-type').addEventListener('change', suggestPort);
+  $('service-peer').addEventListener('change', servicePeerChanged);
+  $('net-body').addEventListener('change', e => { if (e.target.dataset.device) setDevice(e.target); });
   $('iface-form').addEventListener('submit', addIface);
   $('iface-edit-form').addEventListener('submit', saveIfaceEdit);
   $('confirm-modal').addEventListener('close', () => {
@@ -1298,7 +1499,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('peer-search').addEventListener('keydown', e => { if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.target.value = ''; S.search = ''; renderPeers(); } });
 
-  window.addEventListener('hashchange', () => { const v = S.view, i = S.iface; readHash(); if (S.view !== v) showView(S.view); else if (S.iface !== i) { renderIfaceTabs(); loadPeers(); } });
+  window.addEventListener('hashchange', () => { const v = S.view, i = S.iface; readHash(); if (S.view !== v) showView(S.view); else if (S.iface !== i) { S.net = S.fw = null; renderIfaceTabs(); renderNetwork(); loadView(); } });
 
   if (getKey()) start(); else showLogin();
 

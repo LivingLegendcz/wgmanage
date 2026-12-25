@@ -298,6 +298,7 @@ func serveCmd() *cobra.Command {
 				MasterSecret:   cfg.Server.MasterSecret,
 				PublicBaseURL:  api.PublicBaseURL(cfg.Server.PublicHost(), claimAddr, useTLS),
 				TokenTTL:       cfg.WG.TokenTTL(),
+				PanelAddr:      cfg.Server.ListenHTTPS,
 				SMTP:           cfg.SMTP,
 				Threema:        cfg.Threema,
 			})

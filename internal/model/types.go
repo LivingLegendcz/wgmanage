@@ -24,6 +24,9 @@ type Interface struct {
 	RouteMode string `yaml:"route_mode,omitempty" json:"route_mode,omitempty"`
 	Routes    string `yaml:"routes,omitempty"     json:"routes,omitempty"`
 	Peers     []Peer `yaml:"peers"             json:"peers"`
+	// Services are things reachable through a peer that the admin wrote
+	// down (a printer behind a router, …). Only for the overview.
+	Services []Service `yaml:"services,omitempty" json:"services,omitempty"`
 }
 
 type Peer struct {
@@ -35,6 +38,8 @@ type Peer struct {
 	ExpiresAt  *time.Time `yaml:"expires_at,omitempty"  json:"expires_at"`
 	CreatedAt  time.Time  `yaml:"created_at"            json:"created_at"`
 	Notes      string     `yaml:"notes,omitempty"       json:"notes,omitempty"`
+	// Device is what the peer is (see DeviceTypes; "" = not said).
+	Device string `yaml:"device,omitempty" json:"device,omitempty"`
 	// Endpoint and PersistentKeepalive of the peer as seen from the server
 	// (site-to-site peers). Empty/0 for ordinary road-warrior clients.
 	Endpoint            string `yaml:"endpoint,omitempty"             json:"endpoint,omitempty"`

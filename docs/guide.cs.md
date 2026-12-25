@@ -310,12 +310,17 @@ POST   /api/v1/interfaces
 GET    /api/v1/interfaces/{iface}
 PATCH  /api/v1/interfaces/{iface}                  # dns, route_mode, routes (výchozí směrování klientů)
 GET    /api/v1/interfaces/{iface}/status           # live stats z kernelu
+GET    /api/v1/interfaces/{iface}/network          # peeři a služby se stavem (?check=1 = zkontrolovat služby hned)
+GET    /api/v1/interfaces/{iface}/firewall         # kontrola firewallu, jen pro tento interface
+POST   /api/v1/interfaces/{iface}/services         # přidat službu (name, type, peer_id, address, port)
+PATCH  /api/v1/interfaces/{iface}/services/{id}    # upravit / smazat službu
+DELETE /api/v1/interfaces/{iface}/services/{id}
 
 # Peers
 GET    /api/v1/interfaces/{iface}/peers
 POST   /api/v1/interfaces/{iface}/peers            # přidat (auto IP, auto klíče; s "public_key" = vlastní klíč klienta; route_mode, routes)
 GET    /api/v1/interfaces/{iface}/peers/{id}
-PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes
+PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, device
 DELETE /api/v1/interfaces/{iface}/peers/{id}
 POST   /api/v1/interfaces/{iface}/peers/{id}/enable
 POST   /api/v1/interfaces/{iface}/peers/{id}/disable
@@ -430,6 +435,22 @@ Aktivní peer, který se nepřipojil `idle_days` dní (nebo se od vytvoření ne
 v UI, status v `peer list`. S `idle_action = "disable"` ho monitor i vypne (jako po expiraci: zmizí z kernelu, odkazy
 přestanou platit, v audit logu `peer.auto_disable`). Po upgradu se počítá od prvního startu nové verze, takže staré
 peery nezačnou být nečinné hned. Dokud je interface dole, monitor nikoho jako nečinného nevypne.
+
+### Síť: zařízení, služby, firewall
+
+Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí.
+
+- **Zařízení.** Všichni peeři se stavem a typem, který jim vybereš (telefon, router, …). Vypíšou se i peeři přidaní do WireGuardu ručně.
+- **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100. Přesměrování v routeru wgmanage nevidí, proto je
+  přidáváš ručně. Když je záložka otevřená, server nejvýš jednou za minutu otevře TCP port a hned ho zavře, nic neposílá (tiskárna by to
+  vytiskla). Adresa musí vést k danému peerovi, takže nejde oslovit nic mimo VPN.
+- **Firewall.** Odpovědi jen pro čtení a jen pro tento interface: jestli je otevřený port WireGuardu, jestli se peeři dostanou k sobě,
+  na internet a ke službám, a kdo otevře panel (firewall a `allowed_admin_cidrs` dohromady). S firewalld se u blokované položky ukážou
+  příkazy, které ji povolí. Pravidla, která se VPN netýkají, proces serveru nikdy neopustí.
+
+Kontrola čte nftables přes netlink (používá je firewalld, ufw i iptables-nft) a spočítá, co se stane s paketem. Stačí jí `CAP_NET_ADMIN`,
+které služba už má. Pravidla starého iptables-legacy přečíst nejdou, panel pak napíše, že výsledek nejde určit. Nevidí ani firewall před
+serverem (u poskytovatele hostingu).
 
 ### Audit log
 

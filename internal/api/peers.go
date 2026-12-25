@@ -190,6 +190,8 @@ type addPeerRequest struct {
 	// ("" = interface default), see model.RouteMode.
 	RouteMode string `json:"route_mode,omitempty"`
 	Routes    string `json:"routes,omitempty"`
+	// Device is what the peer is (model.DeviceTypes).
+	Device string `json:"device,omitempty"`
 }
 
 // checkRoutes validates a route mode and routes pair and returns the
@@ -216,6 +218,10 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validate.PeerName(req.Name); err != nil {
+		jsonError(w, err, http.StatusBadRequest)
+		return
+	}
+	if err := model.ValidateDeviceType(req.Device); err != nil {
 		jsonError(w, err, http.StatusBadRequest)
 		return
 	}
@@ -273,6 +279,7 @@ func (h *PeersHandler) Add(w http.ResponseWriter, r *http.Request) {
 		KeyOrigin: keyOrigin,
 		RouteMode: req.RouteMode,
 		Routes:    routes,
+		Device:    req.Device,
 	}
 
 	if err := h.secrets.Set(peer.ID, &model.Secret{
@@ -326,6 +333,7 @@ type patchPeerRequest struct {
 	// RouteMode "" = inherit from the interface.
 	RouteMode *string `json:"route_mode,omitempty"`
 	Routes    *string `json:"routes,omitempty"`
+	Device    *string `json:"device,omitempty"`
 }
 
 func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +346,12 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name != nil {
 		if err := validate.PeerName(*req.Name); err != nil {
+			jsonError(w, err, http.StatusBadRequest)
+			return
+		}
+	}
+	if req.Device != nil {
+		if err := model.ValidateDeviceType(*req.Device); err != nil {
 			jsonError(w, err, http.StatusBadRequest)
 			return
 		}
@@ -383,6 +397,9 @@ func (h *PeersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Notes != nil {
 			p.Notes = *req.Notes
+		}
+		if req.Device != nil {
+			p.Device = *req.Device
 		}
 		if setExpiry {
 			p.ExpiresAt = expiresAt

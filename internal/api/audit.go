@@ -132,6 +132,9 @@ func (s *Server) audited(spec auditSpec) func(http.Handler) http.Handler {
 			if id := chi.URLParam(r, "id"); id != "" {
 				details["token_id"] = id
 			}
+			if id := chi.URLParam(r, "service"); id != "" {
+				details["service_id"] = id
+			}
 			// Claim routes: resolve the token to its peer before the handler
 			// burns it. The token itself is never logged.
 			if tok := chi.URLParam(r, "token"); tok != "" && s.o.Tokens != nil {

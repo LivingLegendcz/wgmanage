@@ -312,12 +312,17 @@ POST   /api/v1/interfaces
 GET    /api/v1/interfaces/{iface}
 PATCH  /api/v1/interfaces/{iface}                  # dns, route_mode, routes (default client routing)
 GET    /api/v1/interfaces/{iface}/status           # live stats from the kernel
+GET    /api/v1/interfaces/{iface}/network          # peers and services with their state (?check=1 = test the services now)
+GET    /api/v1/interfaces/{iface}/firewall         # firewall check, only for this interface
+POST   /api/v1/interfaces/{iface}/services         # add a service (name, type, peer_id, address, port)
+PATCH  /api/v1/interfaces/{iface}/services/{id}    # edit / delete a service
+DELETE /api/v1/interfaces/{iface}/services/{id}
 
 # Peers
 GET    /api/v1/interfaces/{iface}/peers
 POST   /api/v1/interfaces/{iface}/peers            # add (auto IP, auto keys; with "public_key" = client's own key; route_mode, routes)
 GET    /api/v1/interfaces/{iface}/peers/{id}
-PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes
+PATCH  /api/v1/interfaces/{iface}/peers/{id}       # name, notes, expires_at, enabled, route_mode, routes, device
 DELETE /api/v1/interfaces/{iface}/peers/{id}
 POST   /api/v1/interfaces/{iface}/peers/{id}/enable
 POST   /api/v1/interfaces/{iface}/peers/{id}/disable
@@ -434,6 +439,22 @@ An active peer that has not connected for `idle_days` days (or never since it wa
 in the UI, a status in `peer list`. With `idle_action = "disable"` the monitor also disables it (as on expiry: it leaves
 the kernel, its links stop working, `peer.auto_disable` in the audit log). After an upgrade the count starts at the first
 start of the new version, so old peers do not become idle right away. While the interface is down, the monitor disables nobody as idle.
+
+### Network: devices, services, firewall
+
+The **Network** tab shows what is in the VPN and whether the server's firewall lets it work.
+
+- **Devices.** Every peer with its state and a type you pick (phone, router, …). Peers that were added to WireGuard by hand are listed too.
+- **Services.** Things behind a peer, for example a printer behind a router that forwards port 9100. wgmanage cannot see the
+  forwarding in the router, so you add them. While the tab is open, the server opens the TCP port at most once a minute and closes it again
+  without sending anything (a printer would print it). The address must be routed to the peer, so nothing outside the VPN can be contacted.
+- **Firewall.** Read-only answers for this interface: is the WireGuard port open, do peers reach each other, the internet and the services,
+  and who can open the panel (the firewall and `allowed_admin_cidrs` together). With firewalld, a blocked item shows the commands that allow it.
+  Rules that do not concern the VPN never leave the server process.
+
+The check reads nftables over netlink (firewalld, ufw and iptables-nft all use it) and works out what happens to a packet. It needs only
+`CAP_NET_ADMIN`, which the service has already. Rules of the old iptables-legacy cannot be read; the panel then says that it cannot tell.
+A firewall in front of the server (at the hosting provider) is not visible to it either.
 
 ### Audit log
 
