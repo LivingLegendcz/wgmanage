@@ -348,11 +348,11 @@ function renderIfaceHead() {
     [t('meta.subnet'), escHtml(i.subnet)],
     [t('meta.address'), escHtml(i.address || '')],
     [t('meta.dns'), escHtml(i.dns || '')],
-    [t('meta.routing'), escHtml(routeLabel(i.route_mode)) + (i.routes ? ` <span class="t-mono t-small">+ ${escHtml(i.routes)}</span>` : '')],
+    [t('meta.routing'), escHtml(routeLabel(i.route_mode)) + (i.routes ? ` <span class="t-small">+ ${escHtml(i.routes)}</span>` : ''), 'wide'],
     [t('meta.server_key'), i.server_public_key
-      ? `<button class="copyable" data-action="copy-text" data-text="${escHtml(i.server_public_key)}" title="${escHtml(t('meta.copy_key'))}">${escHtml(i.server_public_key.slice(0, 10))}…</button>` : ''],
+      ? `<button class="copyable" data-action="copy-text" data-text="${escHtml(i.server_public_key)}" title="${escHtml(t('meta.copy_key'))}">${escHtml(i.server_public_key)}</button>` : '', 'wide'],
   ].filter(m => m[1] !== '');
-  $('iface-meta').innerHTML = meta.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
+  $('iface-meta').innerHTML = meta.map(([k, v, cls = '']) => `<div class="${cls}"><dt>${k}</dt><dd>${v}</dd></div>`).join('');
   renderStats();
 }
 
