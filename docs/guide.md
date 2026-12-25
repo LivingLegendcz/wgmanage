@@ -411,6 +411,10 @@ template (web UI *.conf template*, `wgmanage peer template`, `GET …/config`): 
 line, which holds the placeholder
 `<PASTE-THE-DEVICE-PRIVATE-KEY-HERE>`. Until the user replaces it, `wg-quick` refuses the config.
 
+To type the values into the device by hand (e.g. a UniFi router), no file is needed: the web UI shows them right after
+the peer is added and later in *Detail* under *Show the values*, each with a copy button. The preshared key is hidden
+until you click. Every opening is written to the audit log as `peer.config_export`.
+
 ### Overlapping AllowedIPs
 
 WireGuard does not report overlaps: the same address set on a second peer silently "moves" to it and disappears from

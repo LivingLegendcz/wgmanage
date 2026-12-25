@@ -226,6 +226,24 @@
   </form>
 </dialog>
 
+<!-- ── Manual setup (peer with its own key) ───────────────────────── -->
+<dialog id="manual-sheet" class="sheet sheet-form" aria-labelledby="manual-title">
+  <div class="sheet-head">
+    <div>
+      <h2 id="manual-title" data-i18n="man.title">Manual setup</h2>
+      <div class="sheet-sub ip" id="manual-peer"></div>
+    </div>
+    <button type="button" class="icon-btn" data-action="close-dialog" aria-label="Close" data-i18n-attr="aria-label:common.close"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div class="sheet-body">
+    <p class="hint" data-i18n="man.lead">Copy these values into the device (for example a UniFi router). The private key stays in the device, the server does not know it.</p>
+    <dl class="manual" id="manual-values"></dl>
+  </div>
+  <div class="sheet-foot">
+    <div class="actions"><button type="button" class="btn btn-primary" data-action="close-dialog" data-i18n="common.done">Done</button></div>
+  </div>
+</dialog>
+
 <!-- ── Edit peer ──────────────────────────────────────────────────── -->
 <dialog id="edit-peer-modal" class="modal modal-wide" aria-labelledby="edit-title">
   <form method="dialog" id="edit-peer-form" novalidate>

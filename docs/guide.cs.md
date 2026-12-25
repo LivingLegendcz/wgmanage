@@ -408,6 +408,10 @@ s veřejným klíčem: ve web UI v panelu *Přidat peera* pod *Vlastní veřejn�
 `wgmanage peer template`, `GET …/config`): je kompletní kromě řádku `PrivateKey`, kde je zástupný text
 `<PASTE-THE-DEVICE-PRIVATE-KEY-HERE>`. Dokud ho uživatel nenahradí, `wg-quick` konfiguraci odmítne.
 
+Pro ruční zadání do zařízení (např. routeru UniFi) není soubor potřeba: web UI ukáže hodnoty hned po přidání peera
+a později v *Detailu* pod *Ukázat hodnoty*, každou s tlačítkem na kopírování. Předsdílený klíč je skrytý, dokud na něj
+neklikneš. Každé otevření se zapíše do audit logu jako `peer.config_export`.
+
 ### Překrývající se AllowedIPs
 
 WireGuard překryv nehlásí: stejná adresa nastavená druhému peerovi mu potichu „přejde“ a z prvního tunelu zmizí,

@@ -549,6 +549,8 @@ function renderDrawer() {
         <button class="btn btn-ghost btn-sm" data-action="open-threema" data-id="${id}"${canSend ? '' : ` disabled title="${sendTitle}"`}>Threema</button>
         <button class="btn btn-ghost btn-sm" data-action="download-config" data-id="${id}"${p.has_private_key ? '' : p.key_origin === 'client' ? ` title="${escHtml(t('d.template_title'))}"` : ` disabled title="${escHtml(t('d.no_server_key'))}"`}><svg aria-hidden="true"><use href="#i-down"/></svg>${p.has_private_key ? '.conf' : p.key_origin === 'client' ? t('d.template') : '.conf'}</button>
       </div>
+      ${p.key_origin === 'client' && !p.has_private_key ? `<p class="hint manual-hint">${t('man.hint')}</p>
+      <div class="btn-row"><button class="btn btn-ghost btn-sm" data-action="open-manual" data-id="${id}">${t('man.open')}</button></div>` : ''}
       <h3 class="tok-h">${t('d.links')}</h3>
       <ul class="tok-list" id="tok-list"><li class="muted">${t('common.loading')}</li></ul>
     </section>
@@ -639,9 +641,12 @@ function openAdd() {
   $('add-iface').textContent = t('add.on_iface', { iface: S.iface });
   $('add-peer-error').textContent = '';
   renderRoutePicker('new-peer-route', { inherit: S.ifaces[S.iface]?.route_mode || S.routeModes?.default || 'full' });
+  toggleAddLink();
   openDialog('add-peer-sheet').querySelector('.sheet-body').scrollTop = 0;
   $('new-peer-name').focus();
 }
+
+const toggleAddLink = () => $('new-peer-link').closest('label').classList.toggle('hidden', !!$('new-peer-pubkey').value.trim());
 
 async function addPeer(e) {
   e.preventDefault();
@@ -659,10 +664,60 @@ async function addPeer(e) {
     closeDialog('add-peer-sheet');
     toast(t('add.added', { name, ip: p.allowed_ips || '' }));
     await loadPeers();
-    if ($('new-peer-link').checked && p.id) genToken(p.id);
+    // A device with its own key gets the values to type in; a link would replace its key.
+    if (pub && p.id) openManual(p.id);
+    else if ($('new-peer-link').checked && p.id) genToken(p.id);
   } catch (err) {
     $('add-peer-error').textContent = errText(err);
   } finally { done(); }
+}
+
+// ── Manual setup ──────────────────────────────────────────────────────────
+
+let manual = []; // values on screen; secrets live only here until revealed
+
+// parseConf reads a config template; every key in it occurs once.
+function parseConf(text) {
+  const out = {};
+  for (const line of text.split('\n')) {
+    const m = /^(\w+) = (.*)$/.exec(line);
+    if (m) out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
+async function openManual(id) {
+  const p = S.byId.get(id);
+  let c;
+  try {
+    const r = await api(peerPath(id, '/config'));
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || t('err.status', { n: r.status })); }
+    c = parseConf(await r.text());
+  } catch (e) { if (errText(e)) toast(errText(e), true); return; }
+  const ep = /^\[?(.*?)\]?:(\d+)$/.exec(c.Endpoint || '') || [];
+  manual = [
+    { label: t('d.tunnel_address'), value: c.Address },
+    { label: t('man.server'), value: ep[1] || c.Endpoint },
+    { label: t('meta.port'), value: ep[2] },
+    { label: t('meta.server_key'), value: c.PublicKey },
+    { label: t('man.psk'), value: c.PresharedKey, secret: true },
+    { label: t('meta.dns'), value: c.DNS },
+    { label: t('man.networks'), value: c.AllowedIPs },
+    { label: 'Keepalive (s)', value: c.PersistentKeepalive },
+  ].filter(v => v.value);
+  $('manual-peer').textContent = p ? p.name : '';
+  $('manual-values').innerHTML = manual.map((v, i) => `<div><div class="grow"><dt>${escHtml(v.label)}</dt><dd>${v.secret ? MASK : escHtml(v.value)}</dd></div>
+    ${v.secret ? `<button type="button" class="btn btn-ghost btn-sm" data-action="manual-reveal" data-i="${i}">${t('man.show')}</button>` : ''}
+    <button type="button" class="btn btn-ghost btn-sm" data-action="manual-copy" data-i="${i}" aria-label="${escHtml(t('common.copy') + ': ' + v.label)}">${t('common.copy')}</button></div>`).join('');
+  openDialog('manual-sheet').querySelector('.sheet-body').scrollTop = 0;
+}
+
+const MASK = '•'.repeat(12);
+function revealManual(btn) {
+  const dd = btn.parentElement.querySelector('dd');
+  const show = dd.textContent === MASK;
+  dd.textContent = show ? manual[+btn.dataset.i].value : MASK;
+  btn.textContent = t(show ? 'man.hide' : 'man.show');
 }
 
 function openEdit(id) {
@@ -1124,6 +1179,9 @@ const actions = {
   'open-iface-add': () => openIfaceAdd(),
   'open-iface-edit': () => openIfaceEdit(),
   'open-detail': el => openDetail(el.dataset.id),
+  'open-manual': el => openManual(el.dataset.id),
+  'manual-copy': el => copyText(manual[+el.dataset.i].value, el),
+  'manual-reveal': el => revealManual(el),
   'open-edit': el => openEdit(el.dataset.id),
   'open-email': el => openSend('email', el.dataset.id),
   'open-threema': el => openSend('threema', el.dataset.id),
@@ -1217,6 +1275,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('login-form').addEventListener('submit', doLogin);
   $('add-peer-form').addEventListener('submit', addPeer);
+  $('new-peer-pubkey').addEventListener('input', toggleAddLink);
+  $('manual-sheet').addEventListener('close', () => { manual = []; $('manual-values').replaceChildren(); });
   $('edit-peer-form').addEventListener('submit', savePeer);
   $('extend-form').addEventListener('submit', applyExtend);
   $('email-form').addEventListener('submit', e => send('email', e));
