@@ -178,6 +178,7 @@ function fileNameFrom(r, fallback) {
 // ── Login / shell ─────────────────────────────────────────────────────────
 
 function showLogin(msg) {
+  hideWhy();
   $('app').classList.add('hidden');
   $('login').classList.remove('hidden');
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
@@ -236,6 +237,7 @@ function writeHash() {
 }
 
 function showView(view, quiet) {
+  hideWhy();
   S.view = view;
   VIEWS.forEach(v => $('view-' + v).classList.toggle('hidden', view !== v));
   $('iface-bar').classList.toggle('hidden', view === 'audit');
@@ -427,9 +429,68 @@ function expiryHtml(p) {
   if (d <= EXPIRING_DAYS) return `<span class="exp-soon" title="${escHtml(fmtDate(p.expires_at))}">${escHtml(tp('exp.in_days', d))}</span>`;
   return `<span class="t-mono" title="${escHtml(fmtDate(p.expires_at))}">${date}</span>`;
 }
-const stHtml = p => `<span class="st st-${state(p)}">${stateLabel(state(p))}</span>`
-  + (p.ip_conflict ? ` <span class="tag tag-bad" title="${escHtml(p.ip_conflict + '. ' + t('conflict.title'))}">${t('conflict.tag')}</span>` : '')
-  + (p.idle ? ` <span class="tag tag-none" title="${escHtml(t('idle.title'))}">${t('idle.tag')}</span>` : '');
+// ── States ────────────────────────────────────────────────────────────────
+// One look for every state in the panel: ok ✓, bad ✕ (does not work),
+// warn ! (worth a check), none – (inactive, off or unknown).
+const stTag = (cls, text, title = '') => `<span class="st st-${cls}"${title ? ` title="${escHtml(title)}"` : ''}>${escHtml(text)}</span>`;
+const PEER_CLASS = { online: 'ok', offline: 'none', disabled: 'none', expired: 'bad' };
+const portChip = (cls, port, label) => `<li class="st st-${cls} port">${escHtml(port)}<span class="sr-only"> ${escHtml(label)}</span></li>`;
+
+// The explanation behind the (i): shown while the mouse is over it, or kept
+// open by a click, a tap or Enter until the next one, Escape or a click elsewhere.
+const tip = { key: '', pinned: false, timer: 0, html: new Map() };
+const tipButton = key => [...document.querySelectorAll('.info-btn')].find(b => b.dataset.tip === key);
+
+// infoBtn returns the (i) for key; items are { cls, label, text, extra }.
+function infoBtn(key, name, items) {
+  if (!items.length) return '';
+  tip.html.set(key, items.map(x => `<div>${stTag(x.cls, x.label)}${x.extra ? ` <span class="t-mono">${escHtml(x.extra)}</span>` : ''}${x.text ? `<p>${x.text}</p>` : ''}</div>`).join(''));
+  return `<button class="info-btn" data-action="why" data-tip="${escHtml(key)}" aria-expanded="false" aria-describedby="why-tip" aria-label="${escHtml(t('common.why', { name }))}"><svg aria-hidden="true"><use href="#i-info"/></svg></button>`;
+}
+
+function showWhy(key, pinned) {
+  clearTimeout(tip.timer);
+  if (tip.key && tip.key !== key) hideWhy();
+  const btn = tipButton(key);
+  if (!btn) { hideWhy(); return; }
+  Object.assign(tip, { key, pinned });
+  $('why-tip').innerHTML = tip.html.get(key);
+  $('why-tip').classList.remove('hidden');
+  btn.setAttribute('aria-expanded', 'true');
+  placeWhy();
+}
+
+function placeWhy() {
+  const btn = tip.key && tipButton(tip.key);
+  if (!btn) return;
+  const el = $('why-tip'), r = btn.getBoundingClientRect(), gap = 6, edge = 8;
+  const below = r.bottom + gap + el.offsetHeight <= innerHeight - edge;
+  el.style.left = Math.max(edge, Math.min(r.left - 12, document.documentElement.clientWidth - el.offsetWidth - edge)) + 'px';
+  el.style.top = Math.max(edge, below ? r.bottom + gap : r.top - gap - el.offsetHeight) + 'px';
+}
+
+function hideWhy() {
+  clearTimeout(tip.timer);
+  const btn = tipButton(tip.key);
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  Object.assign(tip, { key: '', pinned: false });
+  $('why-tip').classList.add('hidden');
+}
+
+// keepWhy redraws a table without losing the open explanation or the focus on its (i).
+function keepWhy(draw) {
+  const focused = document.activeElement.dataset.tip;
+  draw();
+  const btn = focused && tipButton(focused);
+  if (btn && btn !== document.activeElement) btn.focus({ preventScroll: true });
+  if (tip.key) showWhy(tip.key, tip.pinned);
+}
+
+const peerProblems = p => [
+  p.ip_conflict ? { cls: 'bad', label: t('conflict.tag'), text: escHtml(p.ip_conflict + '. ' + t('conflict.title')) } : null,
+  p.idle ? { cls: 'warn', label: t('idle.tag'), text: escHtml(t('idle.title')) } : null,
+].filter(Boolean);
+const stHtml = p => `<span class="sts">${stTag(PEER_CLASS[state(p)], stateLabel(state(p)))}${peerProblems(p).map(x => stTag(x.cls, x.label)).join('')}</span>`;
 // lastSeen is the live handshake, or the last one the server remembers.
 const lastSeen = p => p.last_handshake || p.last_seen;
 
@@ -441,7 +502,8 @@ function renderFilters() {
   }).join('');
 }
 
-function renderPeers() {
+function renderPeers() { keepWhy(drawPeers); }
+function drawPeers() {
   renderFilters();
   document.querySelectorAll('#peers-grid th[data-sort]').forEach(th =>
     th.setAttribute('aria-sort', th.dataset.sort === S.sort.key ? (S.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'));
@@ -477,7 +539,7 @@ function renderPeers() {
         <td class="c-name"><button class="peer-name-btn" data-action="open-detail" data-id="${escHtml(p.id)}">${escHtml(p.name)}</button>
           ${p.notes ? `<div class="peer-notes" title="${escHtml(p.notes)}">${escHtml(p.notes)}</div>` : ''}</td>
         <td class="c-ip ip" data-label="${escHtml(t('col.address'))}">${escHtml(p.allowed_ips)}</td>
-        <td class="c-status">${stHtml(p)}</td>
+        <td class="c-status"><span class="sts">${stHtml(p)}${infoBtn('peer:' + p.id, p.name, peerProblems(p))}</span></td>
         <td class="c-hs t-small" data-label="${escHtml(t('col.handshake'))}">${hs}</td>
         <td class="c-traffic num t-mono" data-label="${escHtml(t('col.traffic'))}">${traffic}</td>
         <td class="c-exp t-small" data-label="${escHtml(t('col.expires'))}">${expiryHtml(p)}</td>
@@ -538,6 +600,7 @@ function renderDrawer() {
   const sendTitle = escHtml(!active(p) ? t('peer.inactive') : t('send.no_key'));
   $('drawer-body').innerHTML = `
     ${p.ip_conflict ? `<p class="field-error" role="alert">${escHtml(p.ip_conflict + '. ' + t('conflict.text'))}</p>` : ''}
+    ${p.idle ? `<p class="hint">${escHtml(t('idle.title'))}</p>` : ''}
     <section class="sec">
       <h3>${t('d.connection')}</h3>
       <dl class="kv">
@@ -616,7 +679,7 @@ async function loadTokens(id) {
   const now = Date.now();
   const open = (toks || []).filter(t => !t.used && new Date(t.expires_at) > now);
   const used = (toks || []).filter(t => t.used).length;
-  l.innerHTML = open.map(k => `<li><span class="tag tag-ok">${t('tok.valid')}</span><span class="grow">${escHtml(t('tok.until', { date: fmtDate(k.expires_at) }))}</span>
+  l.innerHTML = open.map(k => `<li>${stTag('ok', t('tok.valid'))}<span class="grow">${escHtml(t('tok.until', { date: fmtDate(k.expires_at) }))}</span>
       <button class="btn btn-danger-ghost btn-sm" data-action="revoke-token" data-token="${escHtml(k.id)}">${t('tok.revoke')}</button></li>`).join('') +
     `<li class="muted">${open.length ? '' : t('tok.none') + ' '}${used ? t('tok.used', { n: used }) : ''}</li>`;
 }
@@ -1160,77 +1223,38 @@ async function checkNow(btn) {
   done();
 }
 
-const stTag = (cls, text, title = '') => `<span class="st st-${cls}"${title ? ` title="${escHtml(title)}"` : ''}>${escHtml(text)}</span>`;
-const SVC_CLASS = { open: 'open', closed: 'fail', no_reply: 'fail', partial: 'warn', invalid: 'fail', not_routed: 'fail', peer_offline: 'none', unchecked: 'none' };
-
-const svcTag = state => stTag(SVC_CLASS[state] || 'none', t('svc.s_' + state), hasT('svc.x_' + state) ? t('svc.x_' + state) : '');
+const SVC_CLASS = { open: 'ok', closed: 'bad', no_reply: 'bad', invalid: 'bad', not_routed: 'bad', peer_offline: 'none', unchecked: 'none' };
 // svcPorts lists every port with its state, failed ones first. Without a test
 // (peer offline, wrong address) all ports have the state of the service.
 const svcPorts = s => (s.checks || []).length
   ? [...s.checks].sort((a, b) => (a.state === 'open') - (b.state === 'open'))
   : (s.ports || []).map(port => ({ port, state: s.state }));
+const svcAddress = s => s.address || (S.net.peers.find(p => p.id === s.peer_id) || {}).address || '';
 
-// The explanation behind the (i): shown while the mouse is over it, or kept
-// open by a click, a tap or Enter until the next one, Escape or a click elsewhere.
-const tip = { id: '', pinned: false, timer: 0 };
-const tipButton = id => [...document.querySelectorAll('.info-btn')].find(b => b.dataset.id === id);
-
-function showWhy(id, pinned) {
-  clearTimeout(tip.timer);
-  const btn = tipButton(id);
-  const s = S.net && S.net.services.find(x => x.id === id);
-  if (tip.id && tip.id !== id) hideWhy();
-  if (!btn || !s) { hideWhy(); return; }
-  Object.assign(tip, { id, pinned });
-  const ports = svcPorts(s);
-  const el = $('svc-tip');
-  // One paragraph for each problem, with its ports when not all have it.
-  el.innerHTML = [...new Set(ports.map(p => p.state))].filter(x => x !== 'open').map(x => {
-    const list = ports.filter(p => p.state === x).map(p => p.port);
-    return `<div>${stTag(SVC_CLASS[x] || 'none', t('svc.s_' + x))}${list.length < ports.length ? ` <span class="t-mono">${list.join(', ')}</span>` : ''}${hasT('svc.x_' + x) ? `<p>${escHtml(t('svc.x_' + x))}</p>` : ''}</div>`;
-  }).join('');
-  el.classList.remove('hidden');
-  btn.setAttribute('aria-expanded', 'true');
-  placeWhy();
-}
-
-function placeWhy() {
-  const btn = tipButton(tip.id);
-  if (!btn) return;
-  const el = $('svc-tip'), r = btn.getBoundingClientRect(), gap = 6, edge = 8;
-  const below = r.bottom + gap + el.offsetHeight <= innerHeight - edge;
-  el.style.left = Math.max(edge, Math.min(r.left - 12, document.documentElement.clientWidth - el.offsetWidth - edge)) + 'px';
-  el.style.top = Math.max(edge, below ? r.bottom + gap : r.top - gap - el.offsetHeight) + 'px';
-}
-
-function hideWhy() {
-  clearTimeout(tip.timer);
-  const btn = tipButton(tip.id);
-  if (btn) btn.setAttribute('aria-expanded', 'false');
-  Object.assign(tip, { id: '', pinned: false });
-  $('svc-tip').classList.add('hidden');
-}
-
-function renderNetwork() {
+function renderNetwork() { keepWhy(drawNetwork); }
+function drawNetwork() {
   const body = $('net-body');
   if (!S.net) {
     body.innerHTML = `<tr><td colspan="5" class="state-cell">${S.iface ? (S.loadError ? escHtml(S.loadError) : t('common.loading')) : t('iface.none')}</td></tr>`;
     $('fw-body').innerHTML = '';
-    hideWhy();
     return;
   }
   const { peers, services } = S.net;
   // Every port is visible; what is wrong and why is in words behind the (i).
   const svcState = s => {
     const ports = svcPorts(s);
-    if (!ports.length) return svcTag(s.state);
-    return `<div class="ports"><ul>${ports.map(p => `<li class="port port-${SVC_CLASS[p.state] || 'none'}">${p.port}<span class="sr-only"> ${escHtml(t('svc.s_' + p.state))}</span></li>`).join('')}</ul>${ports.some(p => p.state !== 'open')
-      ? `<button class="info-btn" data-action="svc-info" data-id="${escHtml(s.id)}" aria-expanded="false" aria-describedby="svc-tip" aria-label="${escHtml(t('svc.why', { name: s.name }))}"><svg aria-hidden="true"><use href="#i-info"/></svg></button>` : ''}</div>`;
+    const states = [...new Set(ports.length ? ports.map(p => p.state) : [s.state])].filter(x => x !== 'open');
+    const why = states.map(x => {
+      const list = ports.filter(p => p.state === x).map(p => p.port);
+      return { cls: SVC_CLASS[x] || 'none', label: t('svc.s_' + x), extra: list.length < ports.length ? list.join(', ') : '', text: hasT('svc.x_' + x) ? escHtml(t('svc.x_' + x)) : '' };
+    });
+    return `<div class="ports">${ports.length ? `<ul>${ports.map(p => portChip(SVC_CLASS[p.state] || 'none', p.port, t('svc.s_' + p.state))).join('')}</ul>`
+      : stTag(SVC_CLASS[s.state] || 'none', t('svc.s_' + s.state))}${infoBtn('svc:' + s.id, s.name, why)}</div>`;
   };
   const svcRow = s => `<tr class="net-svc">
       <td class="n-name"><div class="net-name">${deviceIcon(s.type)}<div><b>${escHtml(s.name)}</b>${s.checked_at ? `<div class="net-sub">${escHtml(t('net.checked', { ago: ago(s.checked_at) }))}</div>` : ''}</div></div></td>
       <td class="n-type">${escHtml(t('dev.' + (s.type || 'none')))}</td>
-      <td class="n-addr ip">${escHtml(s.address || (peers.find(p => p.id === s.peer_id) || {}).address || '')}</td>
+      <td class="n-addr ip">${escHtml(svcAddress(s))}</td>
       <td class="n-state">${svcState(s)}</td>
       <td class="col-actions"><div class="row-actions">
         <button class="btn btn-ghost btn-sm" data-action="open-service" data-id="${escHtml(s.id)}">${t('d.edit')}</button>
@@ -1248,16 +1272,13 @@ function renderNetwork() {
       <td class="n-name"><div class="net-name">${deviceIcon(p.device)}<div><b>${escHtml(name)}</b>${sub}</div></div></td>
       <td class="n-type">${p.unmanaged ? '' : `<select data-device="${escHtml(p.id)}" aria-label="${escHtml(t('net.type_of', { name }))}">${deviceOptions(p.device)}</select>`}</td>
       <td class="n-addr ip">${escHtml(p.address)}</td>
-      <td class="n-state">${stTag(st, stateLabel(st))}</td>
+      <td class="n-state">${stTag(PEER_CLASS[st], stateLabel(st))}</td>
       <td class="col-actions"></td></tr>`
       + (p.id ? services.filter(s => s.peer_id === p.id).map(svcRow).join('') : '');
   });
   const known = new Set(peers.map(p => p.id));
-  const focused = document.activeElement.classList.contains('info-btn') ? document.activeElement.dataset.id : '';
   body.innerHTML = rows.concat(services.filter(s => !known.has(s.peer_id)).map(svcRow)).join('')
     || `<tr><td colspan="5" class="state-cell"><strong>${t('peers.empty', { iface: escHtml(S.iface) })}</strong></td></tr>`;
-  if (focused && tipButton(focused)) tipButton(focused).focus({ preventScroll: true });
-  if (tip.id) showWhy(tip.id, tip.pinned);
   renderFirewall();
 }
 
@@ -1271,7 +1292,9 @@ async function setDevice(sel) {
   loadNetwork();
 }
 
-const FW_CLASS = { ok: 'open', warn: 'warn', info: 'none' };
+// fwClass: something that should pass and does not is bad; other warnings are
+// worth a check (peers kept apart on purpose, access from outside).
+const fwClass = (x, id) => x.level === 'ok' ? 'ok' : x.level !== 'warn' ? 'none' : (x.result || x.firewall) === 'blocked' && id !== 'peers' ? 'bad' : 'warn';
 // fixHtml shows how to repair something: commands and / or a config entry.
 function fixHtml(key, x, open) {
   const cmds = x.fix || [];
@@ -1293,8 +1316,8 @@ function fwTables(rows, order, h) {
     .sort((a, b) => first(a.list.some(warn), b.list.some(warn)))
     .map(({ g, list }) => {
       const n = list.filter(warn).length;
-      return `<section class="fw-table"><${h} class="fw-group">${t('fw.g_' + g)} <span class="muted">${list.length}</span>${n ? stTag('warn', t('fw.g_warn', { n })) : ''}</${h}>
-        <ul class="fw-list">${list.map(r => `<li${warn(r) ? ' class="is-warn"' : ''}>${r.html}</li>`).join('')}</ul></section>`;
+      return `<section class="fw-table"><${h} class="fw-group">${t('fw.g_' + g)} <span class="muted">${list.length}</span>${n ? stTag(list.some(r => r.cls === 'bad') ? 'bad' : 'warn', t('fw.g_warn', { n })) : ''}</${h}>
+        <ul class="fw-list">${list.map(r => `<li${warn(r) ? ` class="is-${r.cls}"` : ''}>${r.html}</li>`).join('')}</ul></section>`;
     }).join('');
 }
 
@@ -1303,9 +1326,13 @@ function renderFirewall() {
   if (!fw) { el.innerHTML = ''; return; }
   if (!fw.available) { el.innerHTML = `<ul class="fw-list"><li>${stTag('none', t('fw.r_unknown'))}<div>${t('fw.unavailable')}</div></li></ul>`; return; }
   const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.fix));
-  const row = (key, x, title, note) => ({ group: FW_GROUP[x.result] || 'other', level: x.level,
-    html: `${stTag(FW_CLASS[x.level], t('fw.r_' + x.result))}<div><strong>${escHtml(title)}</strong>
-    ${note ? `<div class="fw-note">${note}</div>` : ''}${fixHtml(key, x, open)}</div>` });
+  // The state and its (i), then what it is about; how to fix it stays in the row.
+  const line = (key, group, x, cls, label, name, title, why, ports = '') => ({ group, level: x.level, cls,
+    html: `<span class="sts">${stTag(cls, label)}${infoBtn('fw:' + key, name, why)}</span><div>${title}${ports}${fixHtml(key, x, open)}</div>` });
+  const row = (key, x, title, note) => {
+    const cls = fwClass(x, key), label = t('fw.r_' + x.result);
+    return line(key, FW_GROUP[x.result] || 'other', x, cls, label, title, `<strong>${escHtml(title)}</strong>`, note ? [{ cls, label, text: note }] : []);
+  };
   const checks = fw.checks.map(c => {
     let x = c, note = c.result === 'allowed' ? '' : t(c.result === 'blocked' ? `fw.x_${c.id}` : 'fw.x_' + c.result);
     // Here "blocked" is the good answer: nothing from outside gets into the VPN.
@@ -1316,17 +1343,19 @@ function renderFirewall() {
     if (c.id === 'internet' && c.result === 'allowed' && c.nat !== 'allowed') { x = { ...c, result: c.nat === 'blocked' ? 'no_nat' : 'unknown' }; note = t('fw.x_nat'); }
     return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);
   });
-  // One line per service; when its ports differ, the note says which is which.
+  // One line per service with all its ports; the (i) says what stops which.
   const svcs = [...new Set(fw.services.map(c => c.id))].filter(id => S.net.services.some(s => s.id === id)).map(id => {
     const s = S.net.services.find(x => x.id === id);
     const list = fw.services.filter(c => c.id === id);
-    const title = t('fw.c_service', { name: s.name, target: s.target });
-    if (list.some(c => c.result !== list[0].result)) {
-      const note = list.map(c => `${escHtml(c.port)}: ${t('fw.r_' + c.result)}`).join(', ');
-      return row('s' + id, { result: 'partial', level: list.some(c => c.level === 'warn') ? 'warn' : 'info' }, title, note);
-    }
-    const c = list[0];
-    return row('s' + id, c, title, c.result === 'allowed' ? '' : t(c.result === 'blocked' ? 'fw.x_service' : 'fw.x_' + c.result));
+    const results = [...new Set(list.map(c => c.result))];
+    const x = results.length === 1 ? { ...list[0] } : { result: 'partial', level: list.some(c => c.level === 'warn') ? 'warn' : 'info' };
+    const cls = list.some(c => fwClass(c) === 'bad') ? 'bad' : fwClass(x);
+    const why = results.filter(r => r !== 'allowed').map(r => {
+      const of = list.filter(c => c.result === r);
+      return { cls: fwClass(of[0]), label: t('fw.r_' + r), extra: results.length > 1 ? of.map(c => c.port).join(', ') : '', text: t(r === 'blocked' ? 'fw.x_service' : 'fw.x_' + r) };
+    });
+    const ports = [...list].sort((a, b) => (a.result === 'allowed') - (b.result === 'allowed')).map(c => portChip(fwClass(c), c.port, t('fw.r_' + c.result))).join('');
+    return line('s' + id, FW_GROUP[x.result] || 'other', x, cls, t('fw.r_' + x.result), s.name, `<strong>${escHtml(s.name)}</strong> <span class="ip">${escHtml(svcAddress(s))}</span>`, why, `<div class="ports"><ul>${ports}</ul></div>`);
   });
   const name = id => (S.net.peers.find(p => p.id === id) || {}).name || id;
   const panel = fw.panel.peers.map(p => {
@@ -1334,8 +1363,9 @@ function renderFirewall() {
     const why = p.config && p.firewall === 'allowed' ? '' : [
       p.firewall === 'blocked' ? t('fw.p_firewall') : p.firewall !== 'allowed' ? t('fw.x_' + p.firewall) : '',
       p.config ? '' : t('fw.p_config')].filter(Boolean).join(' ');
-    return { group: res, level: p.level, html: `${stTag(FW_CLASS[p.level], t('fw.p_' + res))}<div><strong>${escHtml(name(p.id))}</strong> <span class="ip">${escHtml(p.address)}</span>
-      ${why ? `<div class="fw-note">${why}</div>` : ''}${fixHtml('p' + p.id, p, open)}</div>` };
+    const cls = fwClass(p), who = name(p.id);
+    return line('p' + p.id, res, p, cls, t('fw.p_' + res), who, `<strong>${escHtml(who)}</strong> <span class="ip">${escHtml(p.address)}</span>`,
+      why ? [{ cls, label: t('fw.p_' + res), text: why }] : []);
   });
   const meta = [
     fw.backend === 'none' ? t('fw.none') : '',
@@ -1415,7 +1445,7 @@ async function loadAudit() {
   catch (e) {
     if (e instanceof AuthError) return;
     setConnError(errText(e));
-    if (!S.audit.entries.length) $('audit-body').innerHTML = `<tr><td colspan="6" class="state-cell err"><strong>${t('audit.load_failed')}</strong>${escHtml(errText(e))}</td></tr>`;
+    if (!S.audit.entries.length) $('audit-body').innerHTML = `<tr><td colspan="7" class="state-cell err"><strong>${t('audit.load_failed')}</strong>${escHtml(errText(e))}</td></tr>`;
     return;
   }
   S.audit.entries = data.entries || [];
@@ -1427,10 +1457,9 @@ async function loadAudit() {
 function renderAudit() {
   const v = S.audit.verify || {};
   const st = $('audit-status');
-  st.className = 'chain ' + (v.ok ? 'ok' : 'err');
-  st.textContent = !S.audit.verify ? '' : v.ok
-    ? `${t('audit.chain_ok')} · ${tp('audit.n_entries', v.entries)}`
-    : t('audit.chain_bad', { seq: v.bad_seq, error: v.error });
+  st.innerHTML = !S.audit.verify ? '' : v.ok
+    ? stTag('ok', `${t('audit.chain_ok')} · ${tp('audit.n_entries', v.entries)}`)
+    : stTag('bad', t('audit.chain_bad', { seq: v.bad_seq, error: v.error }));
 
   const q = $('audit-search').value.trim().toLowerCase();
   const outcome = $('audit-outcome').value;
@@ -1451,12 +1480,13 @@ function renderAudit() {
       <td class="num t-mono t-dim">${escHtml(e.seq)}</td>
       <td class="t-mono t-small" title="${escHtml(e.time)}">${escHtml(fmtDate(e.time))}</td>
       <td>${escHtml(e.actor)}${e.ip ? `<div class="t-mono t-dim t-small">${escHtml(e.ip)}</div>` : ''}</td>
-      <td><span class="act">${escHtml(e.action)}</span>${bad ? ` <span class="tag tag-bad">${escHtml(e.outcome)}</span>` : ''}
+      <td>${bad ? stTag('bad', hasT('audit.o_' + e.outcome) ? t('audit.o_' + e.outcome) : e.outcome) : stTag('ok', t('audit.o_ok'))}</td>
+      <td><span class="act">${escHtml(e.action)}</span>
         ${auditLabel(e.action) ? `<div class="t-dim t-small">${escHtml(auditLabel(e.action))}</div>` : ''}</td>
       <td>${escHtml(target)}</td>
       <td class="detail">${escHtml(d)}</td>
     </tr>`;
-  }).join('') || `<tr><td colspan="6" class="state-cell"><strong>${t(S.audit.entries.length ? 'audit.no_match' : 'audit.empty')}</strong></td></tr>`;
+  }).join('') || `<tr><td colspan="7" class="state-cell"><strong>${t(S.audit.entries.length ? 'audit.no_match' : 'audit.empty')}</strong></td></tr>`;
 
   const more = S.audit.entries.length >= S.audit.limit && S.audit.limit < 10000;
   const range = list.length ? t('pager.range', { from: from + 1, to: Math.min(from + size, list.length), total: list.length }) : '';
@@ -1485,7 +1515,7 @@ const actions = {
   'open-service': el => openService(el.dataset.id),
   'delete-service': el => deleteService(el.dataset.id),
   'net-check': el => checkNow(el),
-  'svc-info': el => (tip.id === el.dataset.id && tip.pinned ? hideWhy() : showWhy(el.dataset.id, true)),
+  why: el => (tip.key === el.dataset.tip && tip.pinned ? hideWhy() : showWhy(el.dataset.tip, true)),
   'copy-fix': el => copyText(el.parentElement.querySelector('pre').textContent, el),
   'open-iface-add': () => openIfaceAdd(),
   'open-detail': el => openDetail(el.dataset.id),
@@ -1539,7 +1569,7 @@ document.addEventListener('DOMContentLoaded', () => {
   applyI18n(document);
 
   document.addEventListener('click', e => {
-    if (tip.id && !e.target.closest('.info-btn, #svc-tip')) hideWhy();
+    if (tip.key && !e.target.closest('.info-btn, #why-tip')) hideWhy();
     const chip = e.target.closest('.chip[data-days]');
     if (chip) { applyPreset(chip); return; }
     const dns = e.target.closest('.chip[data-dns]');
@@ -1603,11 +1633,11 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('pointerover', e => {
     if (e.pointerType !== 'mouse' || tip.pinned) return;
     const btn = e.target.closest('.info-btn');
-    if (btn) showWhy(btn.dataset.id, false);
-    else if (e.target.closest('#svc-tip')) clearTimeout(tip.timer);
-    else if (tip.id) { clearTimeout(tip.timer); tip.timer = setTimeout(hideWhy, 200); }
+    if (btn) showWhy(btn.dataset.tip, false);
+    else if (e.target.closest('#why-tip')) clearTimeout(tip.timer);
+    else if (tip.key) { clearTimeout(tip.timer); tip.timer = setTimeout(hideWhy, 200); }
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && tip.id) hideWhy(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && tip.key) hideWhy(); });
   for (const ev of ['scroll', 'resize']) window.addEventListener(ev, placeWhy, { passive: true, capture: true });
   $('iface-form').addEventListener('submit', addIface);
   $('confirm-modal').addEventListener('close', () => {

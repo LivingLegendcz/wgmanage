@@ -155,7 +155,6 @@
       <p class="hint" data-i18n="fw.hint">Only what concerns this VPN. The panel reads the rules, it cannot change them.</p>
     </div>
     <div id="fw-body"></div>
-    <div id="svc-tip" class="svc-tip hidden" role="tooltip"></div>
   </section>
 
   <!-- ── Audit ───────────────────────────────────────────────────── -->
@@ -186,8 +185,8 @@
     </div>
     <div class="table-wrap">
       <table class="grid audit">
-        <thead><tr><th class="num">#</th><th data-i18n="audit.c_time">Time</th><th data-i18n="audit.c_who">Who</th><th data-i18n="audit.c_action">Action</th><th data-i18n="audit.c_target">Target</th><th data-i18n="audit.c_detail">Detail</th></tr></thead>
-        <tbody id="audit-body"><tr><td colspan="6" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
+        <thead><tr><th class="num">#</th><th data-i18n="audit.c_time">Time</th><th data-i18n="audit.c_who">Who</th><th data-i18n="audit.outcome">Outcome</th><th data-i18n="audit.c_action">Action</th><th data-i18n="audit.c_target">Target</th><th data-i18n="audit.c_detail">Detail</th></tr></thead>
+        <tbody id="audit-body"><tr><td colspan="7" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </div>
     <div class="pager" id="audit-pager"></div>
@@ -524,6 +523,7 @@
   </form>
 </dialog>
 
+<div id="why-tip" class="why-tip hidden" role="tooltip"></div>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 </body>
 </html>
