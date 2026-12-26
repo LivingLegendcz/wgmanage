@@ -1172,13 +1172,14 @@ function renderNetwork() {
   }
   const { peers, services } = S.net;
   const stateTag = (state, text = '') => stTag(SVC_CLASS[state] || 'none', text + t('svc.s_' + state), hasT('svc.x_' + state) ? t('svc.x_' + state) : '');
-  // One port: just the state. More ports: a line for each.
-  const svcState = s => (s.checks || []).length < 2 ? stateTag(s.state)
+  // The ports are shown only here: a line for each tested one, otherwise
+  // (peer offline, wrong address) all of them with the common state.
+  const svcState = s => !(s.checks || []).length ? stateTag(s.state, (s.ports || []).length ? s.ports.join(', ') + ': ' : '')
     : `<ul class="port-list">${s.checks.map(c => `<li>${stateTag(c.state, c.port + ': ')}</li>`).join('')}</ul>`;
   const svcRow = s => `<tr class="net-svc">
       <td class="n-name"><div class="net-name">${deviceIcon(s.type)}<div><b>${escHtml(s.name)}</b>${s.checked_at ? `<div class="net-sub">${escHtml(t('net.checked', { ago: ago(s.checked_at) }))}</div>` : ''}</div></div></td>
       <td class="n-type">${escHtml(t('dev.' + (s.type || 'none')))}</td>
-      <td class="n-addr ip">${escHtml(s.target || s.address)}</td>
+      <td class="n-addr ip">${escHtml(s.address || (peers.find(p => p.id === s.peer_id) || {}).address || '')}</td>
       <td class="n-state">${svcState(s)}</td>
       <td class="col-actions"><div class="row-actions">
         <button class="btn btn-ghost btn-sm" data-action="open-service" data-id="${escHtml(s.id)}">${t('d.edit')}</button>
