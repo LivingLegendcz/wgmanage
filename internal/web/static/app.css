@@ -22,7 +22,7 @@
   --warn: #965a00;    --warn-bg: #f6ecd8;
   --bad: #b2261d;     --bad-bg: #f7e4e1;
   --info: #34529e;    --info-bg: #e5e9f4;
-  --idle: #8b8c91;
+  --idle: #8b8c91; --chip-line: #83848a;
   --sel: #e8edf8;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -37,7 +37,7 @@
     --primary: #e7e5e0; --primary-ink: #111213; --focus: #7fa2ff;
     --ok: #5cc795; --ok-bg: #16281f; --warn: #e2a948; --warn-bg: #2a2114;
     --bad: #f07a6f; --bad-bg: #2d1715; --info: #95abef; --info-bg: #1a2033;
-    --idle: #6f7075; --sel: #1d2433;
+    --idle: #6f7075; --chip-line: #7d7e84; --sel: #1d2433;
   }
 }
 :root[data-theme="dark"] {
@@ -48,7 +48,7 @@
   --primary: #e7e5e0; --primary-ink: #111213; --focus: #7fa2ff;
   --ok: #5cc795; --ok-bg: #16281f; --warn: #e2a948; --warn-bg: #2a2114;
   --bad: #f07a6f; --bad-bg: #2d1715; --info: #95abef; --info-bg: #1a2033;
-  --idle: #6f7075; --sel: #1d2433;
+  --idle: #6f7075; --chip-line: #7d7e84; --sel: #1d2433;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -141,8 +141,6 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 64px; }
 .iface-meta dd { overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
 .iface-meta .copyable { cursor: pointer; border-bottom: 1px dotted var(--ink-3); background: none; border-top: 0; border-left: 0; border-right: 0; font: inherit; color: inherit; padding: 0; text-align: left; overflow-wrap: anywhere; }
 .chain { font-size: 12.5px; display: flex; align-items: center; gap: 8px; }
-.chain.ok { color: var(--ok); }
-.chain.err { color: var(--bad); font-weight: 600; }
 
 /* ── Stats strip ──────────────────────────────────────────────────────── */
 .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 18px; }
@@ -213,24 +211,43 @@ tr.peer-row.is-disabled .peer-name, tr.peer-row.is-disabled .ip { color: var(--i
 .t-dim { color: var(--ink-3); }
 .t-small { font-size: 12px; }
 
-/* Status: a dot and a word. Colour never carries the meaning alone. */
-.st { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; font-size: 12.5px; }
-.st::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex: none; }
-.st-online::before { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
-.st-online { color: var(--ok); font-weight: 600; }
-.st-offline { color: var(--ink-2); }
-.st-offline::before { background: transparent; border: 1.5px solid var(--idle); }
-.st-disabled { color: var(--ink-3); }
-.st-disabled::before { border-radius: 1px; background: var(--idle); }
-.st-expired { color: var(--bad); }
-.st-expired::before { background: var(--bad); border-radius: 1px; }
+/* State: one chip everywhere. The mark says it too, colour never does it alone. */
+.st { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 2px 7px 2px 6px; border: 1px solid transparent; border-radius: 2px; white-space: nowrap; font: 500 12.5px/1.2 var(--sans); }
+.st::before { flex: none; width: 10px; text-align: center; font: 700 11px/1 var(--sans); }
+.st-ok { color: var(--ok); background: var(--ok-bg); }
+.st-ok::before { content: "\2713"; }
+.st-bad { color: var(--bad); background: var(--bad-bg); border-color: currentColor; }
+.st-bad::before { content: "\2715"; }
+.st-warn { color: var(--warn); background: var(--warn-bg); border-color: currentColor; }
+.st-warn::before { content: "!"; }
+.st-none { color: var(--ink-2); border-color: var(--chip-line); }
+.st-none::before { content: "\2013"; }
+.sts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+/* One width for all ports, so that they line up. */
+.ports { display: inline-flex; align-items: flex-start; gap: 4px; }
+.ports ul { list-style: none; display: flex; flex-wrap: wrap; gap: 4px; max-width: 276px; }
+.st.port { width: 66px; padding: 0 6px; font: 500 12px/1 var(--mono); }
+/* States always sit at the right, in one line under each other: the place of
+   the (i) stays free where there is none, and short chips are as wide as long ones. */
+.c-state { text-align: right; }
+.grid th.c-state { text-align: right; padding-right: 40px; }
+.grid.audit th.c-state { padding-right: 12px; }
+.c-state .sts, .c-state .ports ul { justify-content: flex-end; }
+.c-state > .sts { flex-wrap: nowrap; align-items: flex-start; }
+.c-state > .sts:not(:has(.info-btn)), .c-state > .ports:not(:has(.info-btn)) { padding-right: 28px; }
+.c-state .st:not(.port) { min-width: 88px; }
+.audit .c-state .st:not(.port) { min-width: 96px; }
+.info-btn { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; margin: -1px 0; border: 0; border-radius: 50%; background: none; color: var(--ink-3); cursor: pointer; }
+.info-btn:hover, .info-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.why-tip { position: fixed; z-index: 15; min-width: 180px; max-width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow: auto; padding: 10px 12px; background: var(--surface); border: 1px solid var(--chip-line); border-radius: var(--r); box-shadow: 0 6px 20px rgb(0 0 0 / .16); font-size: 12.5px; }
+.why-tip > div + div { margin-top: 10px; }
+.why-tip .t-mono { overflow-wrap: anywhere; white-space: normal; margin-left: 4px; }
+.why-tip p { margin-top: 5px; color: var(--ink-2); }
 
 .tag { display: inline-block; font: 500 11px/1 var(--sans); padding: 4px 6px; border-radius: 2px; white-space: nowrap; border: 1px solid transparent; }
 .tag-server { color: var(--ink-2); border-color: var(--line); }
 .tag-client { color: var(--info); background: var(--info-bg); }
 .tag-none { color: var(--warn); background: var(--warn-bg); }
-.tag-bad { color: var(--bad); background: var(--bad-bg); }
-.tag-ok { color: var(--ok); background: var(--ok-bg); }
 
 .exp-expired { color: var(--bad); font-weight: 600; }
 .exp-soon { color: var(--warn); font-weight: 600; }
@@ -251,6 +268,7 @@ tr.peer-row.is-disabled .peer-name, tr.peer-row.is-disabled .ip { color: var(--i
 /* Audit table */
 .audit td { font-size: 12.5px; }
 .audit .detail { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); word-break: break-all; max-width: 420px; }
+.chain .st { white-space: normal; }
 .audit .act { font-family: var(--mono); font-size: 12px; font-weight: 600; }
 
 /* ── Dialogs ──────────────────────────────────────────────────────────── */
@@ -379,6 +397,8 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
   .grid.peers td.col-actions { grid-column: 2 / span 2; text-align: left; margin-top: 8px; }
   .grid.peers td.state-cell { grid-column: 1 / -1; }
   .audit .detail { max-width: none; }
+  /* The table scrolls sideways; the outcome stays in view. */
+  .grid.audit .c-state { position: sticky; right: 0; background: var(--bg); border-left: 1px solid var(--line-soft); }
   .sheet { width: 100vw; border-left: 0; }
   .kv { grid-template-columns: 110px 1fr; }
   .token-grid { grid-template-columns: 1fr; }
@@ -425,27 +445,26 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
 .net-name b { font-weight: 600; overflow-wrap: anywhere; }
 .net-svc .net-name { padding-left: 26px; }
 .net-svc .net-name b { font-weight: 500; }
-.port-list { list-style: none; display: grid; gap: 2px; }
 #service-modal .field-row { grid-template-columns: 1fr 160px; }
 .net-sub { font-size: 12px; color: var(--ink-3); }
 .net select { margin-left: -11px; field-sizing: content; min-height: 28px; padding: 2px 24px 2px 6px; font-size: 12.5px; border-color: transparent; background-color: transparent; }
 .net select:hover { border-color: var(--line); }
-.st-open { color: var(--ok); font-weight: 600; }
-.st-open::before { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
-.st-fail { color: var(--bad); font-weight: 600; }
-.st-fail::before { background: var(--bad); border-radius: 1px; }
-.st-warn { color: var(--warn); font-weight: 600; }
-.st-warn::before { background: var(--warn); border-radius: 1px; }
-.st-none { color: var(--ink-3); }
-.st-none::before { background: transparent; border: 1.5px solid var(--idle); }
 .fw-list { list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
-.fw-list > li { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 16px; padding: 11px 14px; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
-.fw-list > li > .st { align-self: start; }
+.fw-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding: 11px 14px; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+.fw-list .c-state { display: grid; justify-items: end; align-self: start; gap: 6px; }
+.fw-list .fix { grid-column: 1 / -1; }
+.fw-list .fix summary { margin-top: 0; }
+.fw-list .c-state .sts .st, .fw-group .st { min-width: 118px; }
 .fw-list > li:last-child { border-bottom: 0; }
 .fw-list strong { font-weight: 600; }
-.fw-note { font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
 .fw-meta { font-size: 13px; color: var(--ink-2); margin-bottom: 10px; }
-.fw-sub { font-size: 14px; font-weight: 600; margin: 22px 0 8px; }
+.fw-list > li.is-bad { box-shadow: inset 3px 0 var(--bad); }
+.fw-list > li.is-warn { box-shadow: inset 3px 0 var(--warn); }
+.fw-table + .fw-table { margin-top: 18px; }
+.fw-group { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.fw-group .muted { font-weight: 400; }
+.fw-group .st { margin-left: auto; margin-right: 43px; }
+.fw-sub { font-size: 15px; font-weight: 600; margin: 30px 0 10px; }
 .fix summary { cursor: pointer; font-size: 12.5px; color: var(--focus); margin-top: 6px; }
 .fix .copy-field { margin-top: 8px; }
 .fix pre { flex: 1; min-width: 0; padding: 8px 10px; background: var(--sunk); border: 1px solid var(--line-soft); border-radius: var(--r); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -459,6 +478,9 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
   .net td { display: block; padding: 0; border: 0; background: none !important; }
   .net td.n-name { grid-column: 1; }
   .net td.n-state { grid-column: 2; grid-row: 1; text-align: right; }
+  .info-btn { width: 32px; height: 32px; margin: -5px -8px -5px 0; }
+  .net .net-svc td.n-state:has(.ports) { grid-column: 1 / -1; grid-row: 2; margin: 4px 0; }
+  .net-svc .ports { display: flex; justify-content: flex-end; }
   .net td.n-addr { grid-column: 1; align-self: center; }
   .net td.n-type { grid-column: 2; grid-row: 2; text-align: right; }
   .net .net-svc td.n-type { display: none; } /* the icon says it */
@@ -468,6 +490,7 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
   .net select { margin: 0; }
   #service-modal .field-row { grid-template-columns: 1fr; }
   .net-head .toolbar-right { margin-left: 0; }
-  .fw-list > li { grid-template-columns: 1fr; }
+  .fw-list > li { gap: 4px 10px; }
+  .fw-list .ports ul { max-width: 136px; }
   .fix .copy-field { flex-direction: column; }
 }

@@ -465,14 +465,17 @@ The **Network** tab shows what is in the VPN and whether the server's firewall l
 
 - **Devices.** Every peer with its state and a type you pick (phone, router, …). Peers that were added to WireGuard by hand are listed too.
 - **Services.** Things behind a peer, for example a printer behind a router that forwards port 9100.
-  A service can have several TCP ports (`9100, 515`); each is checked and shown separately. wgmanage cannot see the
+  A service can have several TCP ports (`9100, 515`); each is checked separately. The row shows every port, failed ones first; the (i) explains what is wrong and why. wgmanage cannot see the
   forwarding in the router, so you add them. While the tab is open, the server opens the TCP port at most once a minute and closes it again
   without sending anything (a printer would print it). The address must be routed to the peer, and the server checks it only when
   its own route to it leads through WireGuard ("not routed" otherwise), so nothing outside the VPN can be contacted.
 - **Firewall.** Read-only answers for this interface: is the WireGuard port open, do peers reach each other, the internet and the services,
   and who can open the panel (the firewall and `allowed_admin_cidrs` together), and that nothing from outside can open a connection into the VPN.
+  Allowed and blocked items have their own tables; what needs attention comes first.
   With firewalld, a blocked item shows the commands that allow it.
   Rules that do not concern the VPN never leave the server process.
+
+States look the same in the whole panel: ✓ works, ✕ does not work, ! is worth a check, – is inactive or unknown. The (i) next to a state explains it.
 
 The check reads nftables over netlink (firewalld, ufw and iptables-nft all use it) and works out what happens to a packet. It needs only
 `CAP_NET_ADMIN`, which the service has already. Rules of the old iptables-legacy cannot be read; the panel then says that it cannot tell.

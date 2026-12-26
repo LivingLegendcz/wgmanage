@@ -460,14 +460,17 @@ Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí
 
 - **Zařízení.** Všichni peeři se stavem a typem, který jim vybereš (telefon, router, …). Vypíšou se i peeři přidaní do WireGuardu ručně.
 - **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100.
-  Služba může mít víc TCP portů (`9100, 515`), každý se kontroluje a ukazuje zvlášť. Přesměrování v routeru wgmanage nevidí, proto je
+  Služba může mít víc TCP portů (`9100, 515`), každý se kontroluje zvlášť. V řádku jsou všechny porty, ty s chybou první; co je špatně a proč, vysvětlí ikona (i). Přesměrování v routeru wgmanage nevidí, proto je
   přidáváš ručně. Když je záložka otevřená, server nejvýš jednou za minutu otevře TCP port a hned ho zavře, nic neposílá (tiskárna by to
   vytiskla). Adresa musí vést k danému peerovi a server ji zkouší jen tehdy, když k ní jeho vlastní cesta vede přes WireGuard (jinak
   „nesměrováno“), takže nejde oslovit nic mimo VPN.
 - **Firewall.** Odpovědi jen pro čtení a jen pro tento interface: jestli je otevřený port WireGuardu, jestli se peeři dostanou k sobě,
   na internet a ke službám, kdo otevře panel (firewall a `allowed_admin_cidrs` dohromady) a že zvenku nejde otevřít spojení do VPN.
+  Povolené a blokované položky mají vlastní tabulky, co není v pořádku, je nahoře.
   S firewalld se u blokované položky ukážou
   příkazy, které ji povolí. Pravidla, která se VPN netýkají, proces serveru nikdy neopustí.
+
+Stavy vypadají v celém panelu stejně: ✓ funguje, ✕ nefunguje, ! stojí za kontrolu, – je neaktivní nebo neznámé. Ikona (i) vedle stavu ho vysvětlí.
 
 Kontrola čte nftables přes netlink (používá je firewalld, ufw i iptables-nft) a spočítá, co se stane s paketem. Stačí jí `CAP_NET_ADMIN`,
 které služba už má. Pravidla starého iptables-legacy přečíst nejdou, panel pak napíše, že výsledek nejde určit. Nevidí ani firewall před

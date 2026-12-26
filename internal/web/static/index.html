@@ -23,6 +23,7 @@
   <symbol id="i-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
   <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.2M8 5.2v.1"/></symbol>
   <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></symbol>
   <symbol id="d-phone" viewBox="0 0 16 16"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/></symbol>
   <symbol id="d-computer" viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="7.5" rx="1"/><path d="M1 13h14"/></symbol>
@@ -119,11 +120,11 @@
             <th class="col-check"><input type="checkbox" id="select-all" aria-label="Select all on this page" data-i18n-attr="aria-label:peers.select_all"></th>
             <th data-sort="name" aria-sort="none"><button class="sort" data-i18n="col.name">Name</button></th>
             <th data-sort="ip" aria-sort="none"><button class="sort" data-i18n="col.address">Address</button></th>
-            <th data-sort="status" aria-sort="none"><button class="sort" data-i18n="col.status">Status</button></th>
             <th data-sort="handshake" aria-sort="none"><button class="sort" data-i18n="col.handshake">Handshake</button></th>
             <th data-sort="traffic" aria-sort="none" class="num"><button class="sort" data-i18n="col.traffic">Traffic ↓ / ↑</button></th>
             <th data-sort="expires" aria-sort="none"><button class="sort" data-i18n="col.expires">Expires</button></th>
             <th data-i18n="col.key">Key</th>
+            <th class="c-state" data-sort="status" aria-sort="none"><button class="sort" data-i18n="col.status">Status</button></th>
             <th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th>
           </tr>
         </thead>
@@ -144,7 +145,7 @@
     </div>
     <div class="table-wrap">
       <table class="grid net">
-        <thead><tr><th data-i18n="col.name">Name</th><th data-i18n="net.c_type">Type</th><th data-i18n="col.address">Address</th><th data-i18n="col.status">Status</th><th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th></tr></thead>
+        <thead><tr><th data-i18n="col.name">Name</th><th data-i18n="net.c_type">Type</th><th data-i18n="col.address">Address</th><th class="c-state" data-i18n="col.status">Status</th><th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th></tr></thead>
         <tbody id="net-body"><tr><td colspan="5" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </div>
@@ -184,8 +185,8 @@
     </div>
     <div class="table-wrap">
       <table class="grid audit">
-        <thead><tr><th class="num">#</th><th data-i18n="audit.c_time">Time</th><th data-i18n="audit.c_who">Who</th><th data-i18n="audit.c_action">Action</th><th data-i18n="audit.c_target">Target</th><th data-i18n="audit.c_detail">Detail</th></tr></thead>
-        <tbody id="audit-body"><tr><td colspan="6" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
+        <thead><tr><th class="num">#</th><th data-i18n="audit.c_time">Time</th><th data-i18n="audit.c_who">Who</th><th data-i18n="audit.c_action">Action</th><th data-i18n="audit.c_target">Target</th><th data-i18n="audit.c_detail">Detail</th><th class="c-state" data-i18n="audit.outcome">Outcome</th></tr></thead>
+        <tbody id="audit-body"><tr><td colspan="7" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </div>
     <div class="pager" id="audit-pager"></div>
@@ -522,6 +523,7 @@
   </form>
 </dialog>
 
+<div id="why-tip" class="why-tip hidden" role="tooltip"></div>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 </body>
 </html>
