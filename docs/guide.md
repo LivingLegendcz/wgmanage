@@ -462,10 +462,10 @@ The **Network** tab shows what is in the VPN and whether the server's firewall l
 - **Firewall.** Read-only answers for this interface: is the WireGuard port open, do peers reach each other, the internet and the services,
   and who can open the panel (the firewall and `allowed_admin_cidrs` together), and that nothing from outside can open a connection into the VPN.
   Allowed and blocked items have their own tables; what needs attention comes first.
-
-States look the same in the whole panel: ✓ works, ✕ does not work, ! is worth a check, – is inactive or unknown. The (i) next to a state explains it.
   With firewalld, a blocked item shows the commands that allow it.
   Rules that do not concern the VPN never leave the server process.
+
+States look the same in the whole panel: ✓ works, ✕ does not work, ! is worth a check, – is inactive or unknown. The (i) next to a state explains it.
 
 The check reads nftables over netlink (firewalld, ufw and iptables-nft all use it) and works out what happens to a packet. It needs only
 `CAP_NET_ADMIN`, which the service has already. Rules of the old iptables-legacy cannot be read; the panel then says that it cannot tell.

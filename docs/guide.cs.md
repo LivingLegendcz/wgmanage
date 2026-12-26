@@ -458,10 +458,10 @@ Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí
 - **Firewall.** Odpovědi jen pro čtení a jen pro tento interface: jestli je otevřený port WireGuardu, jestli se peeři dostanou k sobě,
   na internet a ke službám, kdo otevře panel (firewall a `allowed_admin_cidrs` dohromady) a že zvenku nejde otevřít spojení do VPN.
   Povolené a blokované položky mají vlastní tabulky, co není v pořádku, je nahoře.
-
-Stavy vypadají v celém panelu stejně: ✓ funguje, ✕ nefunguje, ! stojí za kontrolu, – je neaktivní nebo neznámé. Ikona (i) vedle stavu ho vysvětlí.
   S firewalld se u blokované položky ukážou
   příkazy, které ji povolí. Pravidla, která se VPN netýkají, proces serveru nikdy neopustí.
+
+Stavy vypadají v celém panelu stejně: ✓ funguje, ✕ nefunguje, ! stojí za kontrolu, – je neaktivní nebo neznámé. Ikona (i) vedle stavu ho vysvětlí.
 
 Kontrola čte nftables přes netlink (používá je firewalld, ufw i iptables-nft) a spočítá, co se stane s paketem. Stačí jí `CAP_NET_ADMIN`,
 které služba už má. Pravidla starého iptables-legacy přečíst nejdou, panel pak napíše, že výsledek nejde určit. Nevidí ani firewall před
