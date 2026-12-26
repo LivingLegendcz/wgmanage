@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -33,7 +34,7 @@ type networkHandler struct {
 }
 
 func newNetworkHandler(o Options) *networkHandler {
-	return &networkHandler{o: o, probe: newProber(), readRules: fwcheck.Read}
+	return &networkHandler{o: o, probe: proberFor(), readRules: fwcheck.Read}
 }
 
 // ── Services: is something listening? ─────────────────────────────────────
@@ -72,31 +73,47 @@ type probeResult struct {
 type prober struct {
 	mu   sync.Mutex
 	last map[netip.AddrPort]probeResult
-	dial func(ctx context.Context, addr netip.AddrPort) error
+	// dial connects to addr through iface.
+	dial func(ctx context.Context, iface string, addr netip.AddrPort) error
 	// route returns the interface the kernel sends a packet to dst through.
 	route func(dst netip.Addr) (string, error)
+	// addrs returns the addresses of an interface.
+	addrs func(iface string) []netip.Addr
+	// slots limits the connections open at once, over all requests.
+	slots chan struct{}
 }
 
+// proberFor makes the prober of a handler; tests replace it.
+var proberFor = newProber
+
 func newProber() *prober {
-	return &prober{last: map[netip.AddrPort]probeResult{}, route: routeInterface, dial: func(ctx context.Context, addr netip.AddrPort) error {
-		c, err := (&net.Dialer{Timeout: probeTimeout, KeepAlive: -1}).DialContext(ctx, "tcp", addr.String())
-		if err != nil {
-			return err
-		}
-		return c.Close()
-	}}
+	return &prober{last: map[netip.AddrPort]probeResult{}, route: routeInterface, dial: dialBound,
+		addrs: interfaceAddrs, slots: make(chan struct{}, probeParallel)}
 }
 
 // viaTunnel reports whether a connection to dst leaves through iface. The
-// loopback interface also counts: the address is the server's own.
+// loopback interface counts only for the server's own address in the
+// tunnel; other addresses of the server are outside the VPN.
 func (p *prober) viaTunnel(iface string, dst netip.Addr) bool {
 	out, err := p.route(dst)
-	return err == nil && (out == iface || out == "lo")
+	switch {
+	case err != nil:
+		return false
+	case out == iface:
+		return true
+	case out == "lo":
+		return slices.Contains(p.addrs(iface), dst)
+	}
+	return false
 }
 
 // check returns the states of the addresses, using results younger than
-// maxAge. An address the kernel would not send through iface is not tried.
+// maxAge. An address the kernel would not send through iface is not tried,
+// nor are addresses past model.MaxPorts (a config edited by hand).
 func (p *prober) check(ctx context.Context, iface string, addrs []netip.AddrPort, maxAge time.Duration) map[netip.AddrPort]probeResult {
+	if len(addrs) > model.MaxPorts {
+		addrs = addrs[:model.MaxPorts]
+	}
 	now := time.Now()
 	out := map[netip.AddrPort]probeResult{}
 	todo := map[netip.AddrPort]bool{}
@@ -117,20 +134,23 @@ func (p *prober) check(ctx context.Context, iface string, addrs []netip.AddrPort
 
 	var wait sync.WaitGroup
 	var mu sync.Mutex
-	slots := make(chan struct{}, probeParallel)
 	for a := range todo {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			select {
+			case p.slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-p.slots }()
 			if !p.viaTunnel(iface, a.Addr()) {
 				mu.Lock()
 				out[a] = probeResult{state: svcNotRouted, at: time.Now()}
 				mu.Unlock()
 				return
 			}
-			err := p.dial(ctx, a)
+			err := p.dial(ctx, iface, a)
 			if ctx.Err() != nil {
 				return // the browser went away, says nothing about the service
 			}
@@ -140,6 +160,8 @@ func (p *prober) check(ctx context.Context, iface string, addrs []netip.AddrPort
 				r.state = svcOpen
 			case errors.Is(err, syscall.ECONNREFUSED):
 				r.state = svcClosed
+			case errors.Is(err, errNotBound):
+				r.state = svcNotRouted // e.g. the WireGuard interface is down
 			}
 			mu.Lock()
 			out[a] = r
@@ -319,7 +341,7 @@ func (h *networkHandler) Overview(w http.ResponseWriter, r *http.Request) {
 			}
 			s := &services[i]
 			for _, p := range s.Ports {
-				c := portCheck{Port: p, State: svcNoReply}
+				c := portCheck{Port: p, State: svcUnchecked}
 				if pr, ok := res[netip.AddrPortFrom(t, p)]; ok {
 					c.State = pr.state
 					if s.CheckedAt == nil || pr.at.Before(*s.CheckedAt) {
@@ -517,6 +539,8 @@ func (h *networkHandler) Firewall(w http.ResponseWriter, r *http.Request) {
 	if q.WAN == name {
 		q.WAN = "" // the server itself goes out through this VPN
 	}
+	q.Outside = fwcheck.OutsideInterfaces(name, v6)
+	q.Routes, q.NeedInternet = clientRoutes(iface, now, q.NeedInternet, h.probe.route)
 	admin := adminAllowed(h.o.AdminCIDRs)
 	for _, p := range iface.Peers {
 		a, err := netip.ParsePrefix(p.PrimaryAddrIn(iface.Subnet))
@@ -551,6 +575,46 @@ func (h *networkHandler) Firewall(w http.ResponseWriter, r *http.Request) {
 		Available bool `json:"available"`
 		fwcheck.Report
 	}{true, rs.Report(q)})
+}
+
+// clientRoutes returns, for each active peer, the networks besides the
+// internet its client config sends into the VPN, with the interface the
+// server passes them on through. A route as wide as the internet (a
+// default route in custom mode) counts as internet instead.
+func clientRoutes(iface *model.Interface, now time.Time, internet bool, route func(netip.Addr) (string, error)) ([]fwcheck.RouteQuery, bool) {
+	ifaceRoutes, _ := model.ParseRoutes(iface.Routes)
+	conflicts := iface.IPConflicts(now) // never configured in WireGuard
+	outs := map[netip.Prefix]string{}
+	var out []fwcheck.RouteQuery
+	for i := range iface.Peers {
+		p := &iface.Peers[i]
+		a, err := netip.ParsePrefix(p.PrimaryAddrIn(iface.Subnet))
+		if _, bad := conflicts[p.ID]; err != nil || bad || !p.Active(now) {
+			continue
+		}
+		src := netip.PrefixFrom(a.Addr().Unmap(), a.Addr().Unmap().BitLen())
+		peerRoutes, _ := model.ParseRoutes(p.Routes)
+		// Custom: exactly the peer's networks. The other modes send the
+		// interface's networks too (in full ones as part of everything).
+		nets := peerRoutes
+		if iface.EffectiveRouteMode(p) != model.RouteCustom {
+			nets = append(append([]netip.Prefix{}, ifaceRoutes...), peerRoutes...)
+		}
+		for _, n := range nets {
+			n = n.Masked()
+			if (n.Addr().Is4() && n.Bits() < 8) || (n.Addr().Is6() && n.Bits() < 16) {
+				internet = true
+				continue
+			}
+			o, ok := outs[n]
+			if !ok {
+				o, _ = route(n.Addr())
+				outs[n] = o
+			}
+			out = append(out, fwcheck.RouteQuery{Src: src, Dst: n, Out: o})
+		}
+	}
+	return out, internet
 }
 
 // panelAddrPort returns the address of the admin UI as seen from the VPN:

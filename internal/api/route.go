@@ -1,10 +1,12 @@
 package api
 
 import (
-	"encoding/binary"
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"syscall"
 
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
@@ -47,8 +49,11 @@ func routeInterface(dst netip.Addr) (string, error) {
 		}
 		for ad.Next() {
 			if ad.Type() == unix.RTA_OIF {
-				idx := int(binary.NativeEndian.Uint32(ad.Bytes()))
-				ifc, err := net.InterfaceByIndex(idx)
+				idx := ad.Uint32() // checks the length, sets ad.Err
+				if err := ad.Err(); err != nil {
+					return "", err
+				}
+				ifc, err := net.InterfaceByIndex(int(idx))
 				if err != nil {
 					return "", err
 				}
@@ -60,4 +65,51 @@ func routeInterface(dst netip.Addr) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no route to %s", dst)
+}
+
+// interfaceAddrs returns the addresses assigned to the interface.
+func interfaceAddrs(name string) []netip.Addr {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil
+	}
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(n.IP); ok {
+				out = append(out, ip.Unmap())
+			}
+		}
+	}
+	return out
+}
+
+// errNotBound: the socket could not be bound to the interface.
+var errNotBound = errors.New("cannot bind to the interface")
+
+// dialBound connects to addr through iface only: the socket is bound to the
+// interface, so a route that changes after the check cannot send it
+// elsewhere.
+func dialBound(ctx context.Context, iface string, addr netip.AddrPort) error {
+	d := net.Dialer{Timeout: probeTimeout, KeepAlive: -1, Control: func(_, _ string, rc syscall.RawConn) error {
+		var serr error
+		if err := rc.Control(func(fd uintptr) {
+			serr = unix.SetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE, iface)
+		}); err != nil {
+			return err
+		}
+		if serr != nil {
+			return fmt.Errorf("%w %s: %w", errNotBound, iface, serr)
+		}
+		return nil
+	}}
+	c, err := d.DialContext(ctx, "tcp", addr.String())
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }

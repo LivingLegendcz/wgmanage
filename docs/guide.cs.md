@@ -129,15 +129,24 @@ sudo firewall-cmd --permanent --add-masquerade                 # klienti s Allow
 sudo firewall-cmd --permanent --new-zone=wireguard
 sudo firewall-cmd --permanent --zone=wireguard --change-interface=wg0
 sudo firewall-cmd --permanent --zone=wireguard --add-forward   # peeři na sebe vidí
+sudo firewall-cmd --permanent --zone=wireguard --add-service=ssh   # SSH i přes VPN (tvůj port, pokud není 22)
 sudo firewall-cmd --permanent --zone=wireguard --add-rich-rule='rule family=ipv4 source address=10.10.0.2/32 destination address=10.10.0.1/32 port port=443 protocol=tcp accept'
 sudo firewall-cmd --permanent --new-policy=wireguard-out
 sudo firewall-cmd --permanent --policy=wireguard-out --add-ingress-zone=wireguard
 sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=public
 sudo firewall-cmd --permanent --policy=wireguard-out --set-target=ACCEPT
+for n in 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+  sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule="rule family=ipv4 destination address=$n reject"
+done                                                           # do internetu, ne do místních sítí serveru
 sudo firewall-cmd --reload
 ```
 
-Rich rules drž ve shodě s `allowed_admin_cidrs`. Potřebuje firewalld 0.9 nebo novější (RHEL 8.6+, RHEL 9). Každé
+Nová zóna nabízí VPN jen to, co do ní přidáš: SSH a cokoli dalšího má server peerům poskytovat. Při změně zón měj
+otevřené druhé SSH okno. Pravidla reject drží peery mimo privátní sítě, ke kterým je server připojený. Pro síť, do které má klient přes VPN
+chodit, přidej pravidlo accept s `priority=-1` a adresou toho klienta jako zdrojem. Když `wg0` už sdílí zónu
+s vnějškem, kontrola firewallu v panelu nabídne příkazy, které zkopírují služby, porty, protokoly a rich rules té zóny
+a každému klientovi povolí sítě, které směruje. Cíl zóny nekopírují: je-li stará zóna `trusted` nebo má cíl
+`ACCEPT`, přidej do nové zóny, co VPN od serveru potřebuje. Rich rules drž ve shodě s `allowed_admin_cidrs`. Potřebuje firewalld 0.9 nebo novější (RHEL 8.6+, RHEL 9). Každé
 `--add-ingress-zone` a `--add-egress-zone` musí být v samostatném příkazu. Pokud `wg0` spravuje NetworkManager
 (`nmcli device` u něj ukazuje připojení), nastav zónu tam: `sudo nmcli connection modify <připojení> connection.zone wireguard`.
 
