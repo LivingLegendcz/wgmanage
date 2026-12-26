@@ -142,9 +142,11 @@ sudo firewall-cmd --reload
 ```
 
 Nová zóna nabízí VPN jen to, co do ní přidáš: SSH a cokoli dalšího má server peerům poskytovat. Při změně zón měj
-otevřené druhé SSH okno. Pravidla reject drží peery mimo privátní sítě, ke kterým je server připojený. Vynech to pro
-síť, do které mají klienti přes VPN chodit. Když `wg0` už sdílí zónu s vnějškem, kontrola firewallu v panelu nabídne
-příkazy, které služby, porty a rich rules té zóny zkopírují a počítají s trasami klientů. Rich rules drž ve shodě s `allowed_admin_cidrs`. Potřebuje firewalld 0.9 nebo novější (RHEL 8.6+, RHEL 9). Každé
+otevřené druhé SSH okno. Pravidla reject drží peery mimo privátní sítě, ke kterým je server připojený. Pro síť, do které má klient přes VPN
+chodit, přidej pravidlo accept s `priority=-1` a adresou toho klienta jako zdrojem. Když `wg0` už sdílí zónu
+s vnějškem, kontrola firewallu v panelu nabídne příkazy, které zkopírují služby, porty, protokoly a rich rules té zóny
+a každému klientovi povolí sítě, které směruje. Cíl zóny nekopírují: je-li stará zóna `trusted` nebo má cíl
+`ACCEPT`, přidej do nové zóny, co VPN od serveru potřebuje. Rich rules drž ve shodě s `allowed_admin_cidrs`. Potřebuje firewalld 0.9 nebo novější (RHEL 8.6+, RHEL 9). Každé
 `--add-ingress-zone` a `--add-egress-zone` musí být v samostatném příkazu. Pokud `wg0` spravuje NetworkManager
 (`nmcli device` u něj ukazuje připojení), nastav zónu tam: `sudo nmcli connection modify <připojení> connection.zone wireguard`.
 

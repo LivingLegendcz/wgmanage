@@ -144,9 +144,11 @@ sudo firewall-cmd --reload
 
 The new zone offers the VPN only what you add to it: SSH and anything else the server should serve to peers. Keep a
 second SSH session open while you change zones. The reject rules keep peers out of private networks the server is
-connected to; leave out the one for a network that clients are meant to reach through the VPN. When `wg0` already
-shares a zone with the outside, the firewall check in the panel offers commands that copy the services, ports and rich
-rules of that zone and take the routes of your clients into account. Keep the rich rules in line with `allowed_admin_cidrs`. firewalld 0.9 or newer (RHEL 8.6+, RHEL 9). Each `--add-ingress-zone`
+connected to; for a network a client should reach through the VPN, add an accept rule with `priority=-1` and that
+client's address as the source. When `wg0` already shares a zone with the outside, the firewall check in the panel
+offers commands that copy the services, ports, protocols and rich rules of that zone and let each client reach the
+networks it routes. They do not copy the zone's target: if the old zone is `trusted` or has target `ACCEPT`, add to the
+new zone what the VPN needs from the server. Keep the rich rules in line with `allowed_admin_cidrs`. firewalld 0.9 or newer (RHEL 8.6+, RHEL 9). Each `--add-ingress-zone`
 and `--add-egress-zone` needs a command of its own. If NetworkManager manages `wg0` (`nmcli device` shows a connection
 for it), set the zone there instead: `sudo nmcli connection modify <connection> connection.zone wireguard`.
 

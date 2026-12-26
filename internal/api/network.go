@@ -160,6 +160,8 @@ func (p *prober) check(ctx context.Context, iface string, addrs []netip.AddrPort
 				r.state = svcOpen
 			case errors.Is(err, syscall.ECONNREFUSED):
 				r.state = svcClosed
+			case errors.Is(err, errNotBound):
+				r.state = svcNotRouted // e.g. the WireGuard interface is down
 			}
 			mu.Lock()
 			out[a] = r
@@ -538,14 +540,7 @@ func (h *networkHandler) Firewall(w http.ResponseWriter, r *http.Request) {
 		q.WAN = "" // the server itself goes out through this VPN
 	}
 	q.Outside = fwcheck.OutsideInterfaces(name, v6)
-	if r, err := model.ParseRoutes(iface.Routes); err == nil {
-		q.Routes = append(q.Routes, r...)
-	}
-	for i := range iface.Peers {
-		if r, err := model.ParseRoutes(iface.Peers[i].Routes); err == nil && iface.Peers[i].Active(now) {
-			q.Routes = append(q.Routes, r...)
-		}
-	}
+	q.Routes, q.NeedInternet = clientRoutes(iface, now, q.NeedInternet, h.probe.route)
 	admin := adminAllowed(h.o.AdminCIDRs)
 	for _, p := range iface.Peers {
 		a, err := netip.ParsePrefix(p.PrimaryAddrIn(iface.Subnet))
@@ -580,6 +575,46 @@ func (h *networkHandler) Firewall(w http.ResponseWriter, r *http.Request) {
 		Available bool `json:"available"`
 		fwcheck.Report
 	}{true, rs.Report(q)})
+}
+
+// clientRoutes returns, for each active peer, the networks besides the
+// internet its client config sends into the VPN, with the interface the
+// server passes them on through. A route as wide as the internet (a
+// default route in custom mode) counts as internet instead.
+func clientRoutes(iface *model.Interface, now time.Time, internet bool, route func(netip.Addr) (string, error)) ([]fwcheck.RouteQuery, bool) {
+	ifaceRoutes, _ := model.ParseRoutes(iface.Routes)
+	outs := map[netip.Prefix]string{}
+	var out []fwcheck.RouteQuery
+	for i := range iface.Peers {
+		p := &iface.Peers[i]
+		a, err := netip.ParsePrefix(p.PrimaryAddrIn(iface.Subnet))
+		if err != nil || !p.Active(now) {
+			continue
+		}
+		src := netip.PrefixFrom(a.Addr().Unmap(), a.Addr().Unmap().BitLen())
+		peerRoutes, _ := model.ParseRoutes(p.Routes)
+		var nets []netip.Prefix
+		switch iface.EffectiveRouteMode(p) {
+		case model.RouteSplit, model.RouteFullLAN:
+			nets = append(append(nets, ifaceRoutes...), peerRoutes...)
+		case model.RouteCustom:
+			nets = peerRoutes
+		}
+		for _, n := range nets {
+			n = n.Masked()
+			if (n.Addr().Is4() && n.Bits() < 8) || (n.Addr().Is6() && n.Bits() < 16) {
+				internet = true
+				continue
+			}
+			o, ok := outs[n]
+			if !ok {
+				o, _ = route(n.Addr())
+				outs[n] = o
+			}
+			out = append(out, fwcheck.RouteQuery{Src: src, Dst: n, Out: o})
+		}
+	}
+	return out, internet
 }
 
 // panelAddrPort returns the address of the admin UI as seen from the VPN:

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -87,6 +88,9 @@ func interfaceAddrs(name string) []netip.Addr {
 	return out
 }
 
+// errNotBound: the socket could not be bound to the interface.
+var errNotBound = errors.New("cannot bind to the interface")
+
 // dialBound connects to addr through iface only: the socket is bound to the
 // interface, so a route that changes after the check cannot send it
 // elsewhere.
@@ -98,7 +102,10 @@ func dialBound(ctx context.Context, iface string, addr netip.AddrPort) error {
 		}); err != nil {
 			return err
 		}
-		return serr
+		if serr != nil {
+			return fmt.Errorf("%w %s: %w", errNotBound, iface, serr)
+		}
+		return nil
 	}}
 	c, err := d.DialContext(ctx, "tcp", addr.String())
 	if err != nil {

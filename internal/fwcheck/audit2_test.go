@@ -121,9 +121,10 @@ func TestRecipeKeepsServicesAndLocalNetworks(t *testing.T) {
 
 func TestRecipeCommands(t *testing.T) {
 	q := userQuery()
-	fix := wireguardZone(q, "public", "public", nil)
+	fix := wireguardZone(q, "public", []string{"public"})
 	for _, want := range []string{
 		`for s in $(sudo firewall-cmd --permanent --zone=public --list-services); do sudo firewall-cmd --permanent --zone=wireguard --add-service="$s"; done`,
+		`for p in $(sudo firewall-cmd --permanent --zone=public --list-protocols); do sudo firewall-cmd --permanent --zone=wireguard --add-protocol="$p"; done`,
 		`sudo firewall-cmd --permanent --zone=wireguard --add-rich-rule='rule family=ipv4 source address=10.10.10.2 destination address=10.10.10.1 port port=443 protocol=tcp accept'`,
 		`sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=192.168.0.0/16 reject'`,
 	} {
@@ -135,51 +136,63 @@ func TestRecipeCommands(t *testing.T) {
 		t.Error("non-admin peer gets the panel")
 	}
 
-	// A network the clients route stays reachable.
-	q.Routes = []netip.Prefix{netip.MustParsePrefix("192.168.50.0/24")}
-	fix = wireguardZone(q, "public", "public", nil)
+	// A network one peer routes is open to that peer only; the rejects
+	// stay whole for everybody else.
+	lan := RouteQuery{Src: netip.MustParsePrefix("10.10.10.3/32"), Dst: netip.MustParsePrefix("192.168.50.0/24"), Out: "ens4"}
+	q.Routes = []RouteQuery{lan, lan, {Src: lan.Src, Dst: netip.MustParsePrefix("192.168.77.0/24"), Out: "wg0"}}
+	fix = wireguardZone(q, "public", []string{"public", "home"})
+	accept := `sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule priority=-1 family=ipv4 source address=10.10.10.3 destination address=192.168.50.0/24 accept'`
+	n := 0
 	for _, l := range fix {
-		if strings.Contains(l, "192.168.0.0/16") || strings.Contains(l, "192.168.50.0/24") {
-			t.Errorf("routed network rejected: %s", l)
+		if l == accept {
+			n++
+		}
+		if strings.Contains(l, "192.168.77.") {
+			t.Errorf("network behind a peer in the policy: %s", l)
 		}
 	}
-	if !slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=192.168.0.0/19 reject'`) {
-		t.Errorf("rest of 192.168.0.0/16 not rejected: %q", fix)
+	if n != 1 || !slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=192.168.0.0/16 reject'`) ||
+		!slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=home`) {
+		t.Errorf("routed network: %q", fix)
 	}
 
 	// No client goes to the internet: only the routed networks, no ACCEPT.
 	q.NeedInternet = false
-	fix = wireguardZone(q, "public", "public", nil)
-	if slices.ContainsFunc(fix, func(l string) bool { return strings.Contains(l, "--set-target=ACCEPT") }) ||
-		!slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=192.168.50.0/24 accept'`) {
+	fix = wireguardZone(q, "public", []string{"public"})
+	if slices.ContainsFunc(fix, func(l string) bool {
+		return strings.Contains(l, "--set-target=ACCEPT") || strings.Contains(l, "reject")
+	}) ||
+		!slices.Contains(fix, accept) {
 		t.Errorf("routes only: %q", fix)
 	}
 	q.Routes = nil
-	fix = wireguardZone(q, "public", "public", nil)
+	fix = wireguardZone(q, "public", []string{"public"})
 	if slices.ContainsFunc(fix, func(l string) bool { return strings.Contains(l, "policy") }) {
 		t.Errorf("policy without a need: %q", fix)
 	}
 }
 
-func TestExclude(t *testing.T) {
-	p := netip.MustParsePrefix
-	got := exclude(p("192.168.0.0/16"), []netip.Prefix{p("192.168.50.0/24"), p("fd00::/8")})
-	var all []string
-	n := 0
-	for _, g := range got {
-		all = append(all, g.String())
-		n += 1 << (24 - g.Bits())
-		if g.Contains(p("192.168.50.0/24").Addr()) {
-			t.Errorf("%s covers the cut", g)
-		}
+// The policy also leads to the zone a routed network leaves through.
+func TestRecipeEgressForRoutes(t *testing.T) {
+	q := userQuery()
+	q.Routes = []RouteQuery{{Src: netip.MustParsePrefix("10.10.10.3/32"), Dst: netip.MustParsePrefix("192.168.50.0/24"), Out: "ens4"}}
+	in := fixture(t, "firewalld-second-outside").Report(q).check("inbound")
+	if !slices.Contains(in.Fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=home`) ||
+		!slices.Contains(in.Fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=public`) {
+		t.Errorf("egress zones: %q", in.Fix)
 	}
-	if n != 255 { // /24s left out of 256
-		t.Errorf("%d /24s left: %v", n, all)
+}
+
+// The recipe with a route of peer .3 to 192.168.50.0/24, run on the real
+// firewalld: .3 reaches that network, the other peers do not.
+func TestRecipeRouteOfOnePeer(t *testing.T) {
+	rs := fixture(t, "firewalld-recipe-route")
+	q := userQuery()
+	q.Routes = []RouteQuery{{Src: netip.MustParsePrefix("10.10.10.3/32"), Dst: netip.MustParsePrefix("192.168.50.0/24"), Out: "ens4"}}
+	noWarnings(t, "firewalld-recipe-route", rs.Report(q))
+	tcp := func(src string) Result {
+		return rs.Check(Packet{In: "wg0", Out: "ens4", Src: netip.MustParsePrefix(src), Dst: netip.MustParsePrefix("192.168.50.9/32"), Proto: unix.IPPROTO_TCP, DstPort: 80})
 	}
-	if exclude(p("10.0.0.0/8"), []netip.Prefix{p("0.0.0.0/0")}) != nil {
-		t.Error("a covering cut leaves something")
-	}
-	if g := exclude(p("10.0.0.0/8"), nil); len(g) != 1 || g[0] != p("10.0.0.0/8") {
-		t.Errorf("no cut: %v", g)
-	}
+	wantResult(t, "peer with the route", tcp("10.10.10.3/32"), Allowed)
+	wantResult(t, "other peer", tcp("10.10.10.2/32"), Blocked)
 }
