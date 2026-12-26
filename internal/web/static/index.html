@@ -120,11 +120,11 @@
             <th class="col-check"><input type="checkbox" id="select-all" aria-label="Select all on this page" data-i18n-attr="aria-label:peers.select_all"></th>
             <th data-sort="name" aria-sort="none"><button class="sort" data-i18n="col.name">Name</button></th>
             <th data-sort="ip" aria-sort="none"><button class="sort" data-i18n="col.address">Address</button></th>
-            <th data-sort="status" aria-sort="none"><button class="sort" data-i18n="col.status">Status</button></th>
             <th data-sort="handshake" aria-sort="none"><button class="sort" data-i18n="col.handshake">Handshake</button></th>
             <th data-sort="traffic" aria-sort="none" class="num"><button class="sort" data-i18n="col.traffic">Traffic ↓ / ↑</button></th>
             <th data-sort="expires" aria-sort="none"><button class="sort" data-i18n="col.expires">Expires</button></th>
             <th data-i18n="col.key">Key</th>
+            <th class="c-state" data-sort="status" aria-sort="none"><button class="sort" data-i18n="col.status">Status</button></th>
             <th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th>
           </tr>
         </thead>
@@ -145,7 +145,7 @@
     </div>
     <div class="table-wrap">
       <table class="grid net">
-        <thead><tr><th data-i18n="col.name">Name</th><th data-i18n="net.c_type">Type</th><th data-i18n="col.address">Address</th><th data-i18n="col.status">Status</th><th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th></tr></thead>
+        <thead><tr><th data-i18n="col.name">Name</th><th data-i18n="net.c_type">Type</th><th data-i18n="col.address">Address</th><th class="c-state" data-i18n="col.status">Status</th><th class="col-actions"><span class="sr-only" data-i18n="col.actions">Actions</span></th></tr></thead>
         <tbody id="net-body"><tr><td colspan="5" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </div>
@@ -185,7 +185,7 @@
     </div>
     <div class="table-wrap">
       <table class="grid audit">
-        <thead><tr><th class="num">#</th><th data-i18n="audit.c_time">Time</th><th data-i18n="audit.c_who">Who</th><th data-i18n="audit.outcome">Outcome</th><th data-i18n="audit.c_action">Action</th><th data-i18n="audit.c_target">Target</th><th data-i18n="audit.c_detail">Detail</th></tr></thead>
+        <thead><tr><th class="num">#</th><th data-i18n="audit.c_time">Time</th><th data-i18n="audit.c_who">Who</th><th data-i18n="audit.c_action">Action</th><th data-i18n="audit.c_target">Target</th><th data-i18n="audit.c_detail">Detail</th><th class="c-state" data-i18n="audit.outcome">Outcome</th></tr></thead>
         <tbody id="audit-body"><tr><td colspan="7" class="state-cell" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </div>

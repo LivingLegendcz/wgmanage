@@ -539,11 +539,11 @@ function drawPeers() {
         <td class="c-name"><button class="peer-name-btn" data-action="open-detail" data-id="${escHtml(p.id)}">${escHtml(p.name)}</button>
           ${p.notes ? `<div class="peer-notes" title="${escHtml(p.notes)}">${escHtml(p.notes)}</div>` : ''}</td>
         <td class="c-ip ip" data-label="${escHtml(t('col.address'))}">${escHtml(p.allowed_ips)}</td>
-        <td class="c-status"><span class="sts">${stHtml(p)}${infoBtn('peer:' + p.id, p.name, peerProblems(p))}</span></td>
         <td class="c-hs t-small" data-label="${escHtml(t('col.handshake'))}">${hs}</td>
         <td class="c-traffic num t-mono" data-label="${escHtml(t('col.traffic'))}">${traffic}</td>
         <td class="c-exp t-small" data-label="${escHtml(t('col.expires'))}">${expiryHtml(p)}</td>
         <td class="c-key" data-label="${escHtml(t('col.key'))}">${keyTag(p)}</td>
+        <td class="c-status c-state"><span class="sts"><span class="sts">${peerProblems(p).map(x => stTag(x.cls, x.label)).join('')}${stTag(PEER_CLASS[state(p)], stateLabel(state(p)))}</span>${infoBtn('peer:' + p.id, p.name, peerProblems(p))}</span></td>
         <td class="col-actions"><div class="row-actions">
           <button class="btn btn-ghost btn-sm" data-action="gen-token" data-id="${escHtml(p.id)}"${active(p) ? '' : ` disabled title="${escHtml(t('peer.inactive'))}"`}>${t('peer.link')}</button>
           <button class="btn btn-ghost btn-sm" data-action="open-detail" data-id="${escHtml(p.id)}">${t('peer.detail')}</button>
@@ -1255,7 +1255,7 @@ function drawNetwork() {
       <td class="n-name"><div class="net-name">${deviceIcon(s.type)}<div><b>${escHtml(s.name)}</b>${s.checked_at ? `<div class="net-sub">${escHtml(t('net.checked', { ago: ago(s.checked_at) }))}</div>` : ''}</div></div></td>
       <td class="n-type">${escHtml(t('dev.' + (s.type || 'none')))}</td>
       <td class="n-addr ip">${escHtml(svcAddress(s))}</td>
-      <td class="n-state">${svcState(s)}</td>
+      <td class="n-state c-state">${svcState(s)}</td>
       <td class="col-actions"><div class="row-actions">
         <button class="btn btn-ghost btn-sm" data-action="open-service" data-id="${escHtml(s.id)}">${t('d.edit')}</button>
         <button class="btn btn-danger-ghost btn-sm" data-action="delete-service" data-id="${escHtml(s.id)}">${t('common.delete')}</button>
@@ -1272,7 +1272,7 @@ function drawNetwork() {
       <td class="n-name"><div class="net-name">${deviceIcon(p.device)}<div><b>${escHtml(name)}</b>${sub}</div></div></td>
       <td class="n-type">${p.unmanaged ? '' : `<select data-device="${escHtml(p.id)}" aria-label="${escHtml(t('net.type_of', { name }))}">${deviceOptions(p.device)}</select>`}</td>
       <td class="n-addr ip">${escHtml(p.address)}</td>
-      <td class="n-state">${stTag(PEER_CLASS[st], stateLabel(st))}</td>
+      <td class="n-state c-state"><span class="sts">${stTag(PEER_CLASS[st], stateLabel(st))}</span></td>
       <td class="col-actions"></td></tr>`
       + (p.id ? services.filter(s => s.peer_id === p.id).map(svcRow).join('') : '');
   });
@@ -1324,11 +1324,11 @@ function fwTables(rows, order, h) {
 function renderFirewall() {
   const el = $('fw-body'), fw = S.fw;
   if (!fw) { el.innerHTML = ''; return; }
-  if (!fw.available) { el.innerHTML = `<ul class="fw-list"><li>${stTag('none', t('fw.r_unknown'))}<div>${t('fw.unavailable')}</div></li></ul>`; return; }
+  if (!fw.available) { el.innerHTML = `<ul class="fw-list"><li><div>${t('fw.unavailable')}</div><div class="c-state"><span class="sts">${stTag('none', t('fw.r_unknown'))}</span></div></li></ul>`; return; }
   const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.fix));
-  // The state and its (i), then what it is about; how to fix it stays in the row.
+  // What it is about, the state with its (i) on the right, how to fix it below.
   const line = (key, group, x, cls, label, name, title, why, ports = '') => ({ group, level: x.level, cls,
-    html: `<span class="sts">${stTag(cls, label)}${infoBtn('fw:' + key, name, why)}</span><div>${title}${ports}${fixHtml(key, x, open)}</div>` });
+    html: `<div>${title}</div><div class="c-state"><span class="sts">${stTag(cls, label)}${infoBtn('fw:' + key, name, why)}</span>${ports}</div>${fixHtml(key, x, open)}` });
   const row = (key, x, title, note) => {
     const cls = fwClass(x, key), label = t('fw.r_' + x.result);
     return line(key, FW_GROUP[x.result] || 'other', x, cls, label, title, `<strong>${escHtml(title)}</strong>`, note ? [{ cls, label, text: note }] : []);
@@ -1480,11 +1480,11 @@ function renderAudit() {
       <td class="num t-mono t-dim">${escHtml(e.seq)}</td>
       <td class="t-mono t-small" title="${escHtml(e.time)}">${escHtml(fmtDate(e.time))}</td>
       <td>${escHtml(e.actor)}${e.ip ? `<div class="t-mono t-dim t-small">${escHtml(e.ip)}</div>` : ''}</td>
-      <td>${bad ? stTag('bad', hasT('audit.o_' + e.outcome) ? t('audit.o_' + e.outcome) : e.outcome) : stTag('ok', t('audit.o_ok'))}</td>
       <td><span class="act">${escHtml(e.action)}</span>
         ${auditLabel(e.action) ? `<div class="t-dim t-small">${escHtml(auditLabel(e.action))}</div>` : ''}</td>
       <td>${escHtml(target)}</td>
       <td class="detail">${escHtml(d)}</td>
+      <td class="c-state">${bad ? stTag('bad', hasT('audit.o_' + e.outcome) ? t('audit.o_' + e.outcome) : e.outcome) : stTag('ok', t('audit.o_ok'))}</td>
     </tr>`;
   }).join('') || `<tr><td colspan="7" class="state-cell"><strong>${t(S.audit.entries.length ? 'audit.no_match' : 'audit.empty')}</strong></td></tr>`;
 
