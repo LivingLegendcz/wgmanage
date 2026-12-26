@@ -22,6 +22,7 @@ import (
 // with a LAN behind it, a phone, and a peer that routes everything.
 func networkServer(t *testing.T, mgr *mockManager) (*httptest.Server, *store.PeerStore) {
 	t.Helper()
+	t.Cleanup(api.ProbeThroughLoopback())
 	dir := t.TempDir()
 	if err := os.WriteFile(dir+"/peers.yaml", []byte(`interfaces:
   wg0:

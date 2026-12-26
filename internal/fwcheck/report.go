@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -29,10 +30,16 @@ type Query struct {
 	ListenPort uint16
 	// WAN is the interface of the default route ("" = not known).
 	WAN string
-	// Forwarding: the kernel forwards packets between interfaces.
+	// Outside are the interfaces traffic from outside may arrive on (WAN
+	// among them); none given = just WAN.
+	Outside []OutsideIface
+	// Forwarding: the kernel forwards packets that arrive on Iface.
 	Forwarding bool
 	// NeedInternet: some client sends its internet traffic into the VPN.
 	NeedInternet bool
+	// Routes are networks besides the internet that clients send into the
+	// VPN; the zone recipe lets peers reach them and no other local network.
+	Routes []netip.Prefix
 
 	// Panel is the address the admin UI listens on, as seen from the VPN.
 	Panel netip.AddrPort
@@ -40,6 +47,12 @@ type Query struct {
 	// allowed_admin_cidrs lets in.
 	Peers    []PeerQuery
 	Services []ServiceQuery
+}
+
+type OutsideIface struct {
+	Name string
+	// Forwarding: the kernel forwards packets that arrive on it.
+	Forwarding bool
 }
 
 type PeerQuery struct {
@@ -203,16 +216,27 @@ func (rs *Ruleset) Report(q Query) Report {
 		port.Level = LevelInfo
 	}
 
+	outside := q.Outside
+	if len(outside) == 0 && q.WAN != "" {
+		outside = []OutsideIface{{Name: q.WAN, Forwarding: q.Forwarding}}
+	}
 	// In firewalld, forwarding is allowed between the interfaces of one
-	// zone. When WireGuard shares a zone with the outside interface (or
-	// falls back to its zone), forwarding in that zone also lets traffic
-	// from outside into the VPN, so WireGuard gets a zone of its own.
-	sharedZone := rep.Zone != "" && (rep.ZoneDefault || rep.Zone == wanZone)
+	// zone. When WireGuard shares a zone with an outside interface (or
+	// falls back to the default zone), forwarding in that zone also lets
+	// traffic from outside into the VPN, so WireGuard gets a zone of its own.
+	sharedZone := rep.Zone != "" && rep.ZoneDefault
+	if rep.Zone != "" {
+		for _, o := range outside {
+			if z, _ := rs.zone(Packet{In: o.Name, Proto: unix.IPPROTO_UDP, DstPort: q.ListenPort}); z == rep.Zone {
+				sharedZone = true
+			}
+		}
+	}
 	ownZone := func() []string {
 		if wanZone == "" || !plainName(q.Iface) {
 			return nil
 		}
-		return wireguardZone(q, wanZone, host)
+		return wireguardZone(q, rep.Zone, wanZone, host)
 	}
 
 	peers := Check{ID: "peers", Level: LevelOK, Result: rs.Check(Packet{In: q.Iface, Out: q.Iface, V6: v6, Src: q.Subnet, Dst: q.Subnet})}
@@ -232,10 +256,16 @@ func (rs *Ruleset) Report(q Query) Report {
 
 	// Nothing from outside may open a connection into the VPN (replies to
 	// connections from the VPN are fine and not asked about here).
-	if q.WAN != "" {
-		in := Check{ID: "inbound", Level: LevelOK, Result: rs.Check(Packet{In: q.WAN, Out: q.Iface, V6: v6, Dst: q.Subnet})}
-		if !q.Forwarding {
-			in.Result = Blocked
+	// Every outside interface counts, the kernel decides about forwarding
+	// by the one a packet arrives on.
+	if len(outside) > 0 {
+		in := Check{ID: "inbound", Level: LevelOK, Result: Blocked}
+		for _, o := range outside {
+			r := rs.Check(Packet{In: o.Name, Out: q.Iface, V6: v6, Dst: q.Subnet})
+			if !o.Forwarding {
+				r = Blocked
+			}
+			in.Result = worse(in.Result, r)
 		}
 		switch in.Result {
 		case Allowed, Partial:
@@ -300,7 +330,7 @@ func (rs *Ruleset) Report(q Query) Report {
 				fam = "ipv6"
 			}
 			pp.Fix = firewallCmd(rep.Zone, fmt.Sprintf("--add-rich-rule='rule family=%s source address=%s destination address=%s port port=%d protocol=tcp accept'",
-				fam, host(p.Addr), host(q.Panel.Addr()), q.Panel.Port()))
+				fam, p.Addr, q.Panel.Addr(), q.Panel.Port()))
 		}
 		if !p.Admin {
 			pp.FixConfig = host(p.Addr).String()
@@ -326,20 +356,73 @@ func (rs *Ruleset) Report(q Query) Report {
 	return rep
 }
 
+// worse returns the answer that lets more in: Allowed, Partial, Unknown,
+// Blocked in this order.
+func worse(a, b Result) Result {
+	rank := map[Result]int{Blocked: 0, Unknown: 1, Partial: 2, Allowed: 3}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}
+
+// localNets are networks that are not the internet: peers going out to the
+// internet through the server must not reach them unless a route says so.
+var localNets = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
+// exclude returns the parts of p not covered by any of cut.
+func exclude(p netip.Prefix, cut []netip.Prefix) []netip.Prefix {
+	for _, c := range cut {
+		if c.Addr().Is4() != p.Addr().Is4() {
+			continue
+		}
+		if c.Bits() <= p.Bits() && c.Contains(p.Addr()) {
+			return nil // all of p
+		}
+	}
+	for _, c := range cut {
+		if c.Addr().Is4() == p.Addr().Is4() && c.Bits() > p.Bits() && p.Contains(c.Addr()) {
+			// Split p in halves and go on in each.
+			lo := netip.PrefixFrom(p.Addr(), p.Bits()+1)
+			hiAddr := p.Addr().AsSlice()
+			bit := p.Bits()
+			hiAddr[bit/8] |= 0x80 >> (bit % 8)
+			hi, _ := netip.AddrFromSlice(hiAddr)
+			return append(exclude(lo, cut), exclude(netip.PrefixFrom(hi, p.Bits()+1), cut)...)
+		}
+	}
+	return []netip.Prefix{p}
+}
+
 // WireguardZone and WireguardPolicy name what wireguardZone creates.
 const (
 	WireguardZone   = "wireguard"
 	WireguardPolicy = "wireguard-out"
 )
 
-// wireguardZone moves the WireGuard interface into a zone of its own:
-// forwarding between peers stays inside it, the way out to wanZone is a
-// policy, and nothing from wanZone gets in. Admin peers keep their access
-// to the panel, which a rich rule in the old zone no longer gives them.
-func wireguardZone(q Query, wanZone string, host func(netip.Addr) netip.Prefix) []string {
+// wireguardZone moves the WireGuard interface from oldZone into a zone of
+// its own: forwarding between peers stays inside it, the way out to the
+// internet through wanZone is a policy, and nothing from wanZone gets in.
+// What the server itself offered the VPN in oldZone (services, ports, rich
+// rules, the SSH a remote admin needs) is copied, so the move takes nothing
+// away; admin peers also get the panel. The policy leads to the internet
+// and to the networks clients route, not to other local networks of the
+// server.
+func wireguardZone(q Query, oldZone, wanZone string, host func(netip.Addr) netip.Prefix) []string {
 	cmd := func(f string, a ...any) string { return "sudo firewall-cmd --permanent " + fmt.Sprintf(f, a...) }
 	out := []string{
 		cmd("--new-zone=%s", WireguardZone),
+		fmt.Sprintf(`for s in $(%s); do %s; done`, cmd("--zone=%s --list-services", oldZone), cmd(`--zone=%s --add-service="$s"`, WireguardZone)),
+		fmt.Sprintf(`for p in $(%s); do %s; done`, cmd("--zone=%s --list-ports", oldZone), cmd(`--zone=%s --add-port="$p"`, WireguardZone)),
+		fmt.Sprintf(`%s | while IFS= read -r r; do %s; done`, cmd("--zone=%s --list-rich-rules", oldZone), cmd(`--zone=%s --add-rich-rule="$r"`, WireguardZone)),
 		cmd("--zone=%s --change-interface=%s", WireguardZone, q.Iface),
 		cmd("--zone=%s --add-forward", WireguardZone),
 	}
@@ -353,16 +436,72 @@ func wireguardZone(q Query, wanZone string, host func(netip.Addr) netip.Prefix) 
 				fam = "ipv6"
 			}
 			out = append(out, cmd("--zone=%s --add-rich-rule='rule family=%s source address=%s destination address=%s port port=%d protocol=tcp accept'",
-				WireguardZone, fam, host(p.Addr), host(q.Panel.Addr()), q.Panel.Port()))
+				WireguardZone, fam, p.Addr, q.Panel.Addr(), q.Panel.Port()))
 		}
 	}
-	return append(out,
+	if !q.NeedInternet && len(q.Routes) == 0 {
+		return append(out, "sudo firewall-cmd --reload")
+	}
+	fam := func(p netip.Prefix) string {
+		if p.Addr().Is4() {
+			return "ipv4"
+		}
+		return "ipv6"
+	}
+	pol := func(f string, a ...any) string { return cmd("--policy=%s ", WireguardPolicy) + fmt.Sprintf(f, a...) }
+	out = append(out,
 		cmd("--new-policy=%s", WireguardPolicy),
-		cmd("--policy=%s --add-ingress-zone=%s", WireguardPolicy, WireguardZone),
-		cmd("--policy=%s --add-egress-zone=%s", WireguardPolicy, wanZone),
-		cmd("--policy=%s --set-target=ACCEPT", WireguardPolicy),
-		"sudo firewall-cmd --reload",
+		pol("--add-ingress-zone=%s", WireguardZone),
+		pol("--add-egress-zone=%s", wanZone),
 	)
+	if q.NeedInternet {
+		// Everything but local networks, unless clients route them.
+		out = append(out, pol("--set-target=ACCEPT"))
+		for _, n := range localNets {
+			for _, p := range exclude(n, q.Routes) {
+				out = append(out, pol("--add-rich-rule='rule family=%s destination address=%s reject'", fam(p), p))
+			}
+		}
+	} else {
+		for _, r := range q.Routes {
+			out = append(out, pol("--add-rich-rule='rule family=%s destination address=%s accept'", fam(r), r.Masked()))
+		}
+	}
+	return append(out, "sudo firewall-cmd --reload")
+}
+
+// OutsideInterfaces returns the interfaces traffic from outside may arrive
+// on: network cards and interfaces with a default route, other than
+// wgIface. Bridges and veths of containers and other tunnels are left out.
+func OutsideInterfaces(wgIface string, v6 bool) []OutsideIface {
+	names := map[string]bool{}
+	if n := DefaultRouteInterface(); n != "" {
+		names[n] = true
+	}
+	if b, err := os.ReadFile("/proc/net/ipv6_route"); err == nil {
+		for _, l := range strings.Split(string(b), "\n") {
+			// dest plen src splen next metric ref use flags iface
+			f := strings.Fields(l)
+			if len(f) == 10 && f[0] == strings.Repeat("0", 32) && f[1] == "00" && f[9] != "lo" {
+				names[f[9]] = true
+			}
+		}
+	}
+	if ents, err := os.ReadDir("/sys/class/net"); err == nil {
+		for _, e := range ents {
+			if _, err := os.Stat("/sys/class/net/" + e.Name() + "/device"); err == nil {
+				names[e.Name()] = true
+			}
+		}
+	}
+	delete(names, wgIface)
+	delete(names, "lo")
+	var out []OutsideIface
+	for n := range names {
+		out = append(out, OutsideIface{Name: n, Forwarding: Forwarding(n, v6)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // Forwarding reports whether the kernel forwards packets that arrive on iface.

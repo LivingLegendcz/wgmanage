@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -33,7 +34,7 @@ type networkHandler struct {
 }
 
 func newNetworkHandler(o Options) *networkHandler {
-	return &networkHandler{o: o, probe: newProber(), readRules: fwcheck.Read}
+	return &networkHandler{o: o, probe: proberFor(), readRules: fwcheck.Read}
 }
 
 // ── Services: is something listening? ─────────────────────────────────────
@@ -72,31 +73,47 @@ type probeResult struct {
 type prober struct {
 	mu   sync.Mutex
 	last map[netip.AddrPort]probeResult
-	dial func(ctx context.Context, addr netip.AddrPort) error
+	// dial connects to addr through iface.
+	dial func(ctx context.Context, iface string, addr netip.AddrPort) error
 	// route returns the interface the kernel sends a packet to dst through.
 	route func(dst netip.Addr) (string, error)
+	// addrs returns the addresses of an interface.
+	addrs func(iface string) []netip.Addr
+	// slots limits the connections open at once, over all requests.
+	slots chan struct{}
 }
 
+// proberFor makes the prober of a handler; tests replace it.
+var proberFor = newProber
+
 func newProber() *prober {
-	return &prober{last: map[netip.AddrPort]probeResult{}, route: routeInterface, dial: func(ctx context.Context, addr netip.AddrPort) error {
-		c, err := (&net.Dialer{Timeout: probeTimeout, KeepAlive: -1}).DialContext(ctx, "tcp", addr.String())
-		if err != nil {
-			return err
-		}
-		return c.Close()
-	}}
+	return &prober{last: map[netip.AddrPort]probeResult{}, route: routeInterface, dial: dialBound,
+		addrs: interfaceAddrs, slots: make(chan struct{}, probeParallel)}
 }
 
 // viaTunnel reports whether a connection to dst leaves through iface. The
-// loopback interface also counts: the address is the server's own.
+// loopback interface counts only for the server's own address in the
+// tunnel; other addresses of the server are outside the VPN.
 func (p *prober) viaTunnel(iface string, dst netip.Addr) bool {
 	out, err := p.route(dst)
-	return err == nil && (out == iface || out == "lo")
+	switch {
+	case err != nil:
+		return false
+	case out == iface:
+		return true
+	case out == "lo":
+		return slices.Contains(p.addrs(iface), dst)
+	}
+	return false
 }
 
 // check returns the states of the addresses, using results younger than
-// maxAge. An address the kernel would not send through iface is not tried.
+// maxAge. An address the kernel would not send through iface is not tried,
+// nor are addresses past model.MaxPorts (a config edited by hand).
 func (p *prober) check(ctx context.Context, iface string, addrs []netip.AddrPort, maxAge time.Duration) map[netip.AddrPort]probeResult {
+	if len(addrs) > model.MaxPorts {
+		addrs = addrs[:model.MaxPorts]
+	}
 	now := time.Now()
 	out := map[netip.AddrPort]probeResult{}
 	todo := map[netip.AddrPort]bool{}
@@ -117,20 +134,23 @@ func (p *prober) check(ctx context.Context, iface string, addrs []netip.AddrPort
 
 	var wait sync.WaitGroup
 	var mu sync.Mutex
-	slots := make(chan struct{}, probeParallel)
 	for a := range todo {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			select {
+			case p.slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-p.slots }()
 			if !p.viaTunnel(iface, a.Addr()) {
 				mu.Lock()
 				out[a] = probeResult{state: svcNotRouted, at: time.Now()}
 				mu.Unlock()
 				return
 			}
-			err := p.dial(ctx, a)
+			err := p.dial(ctx, iface, a)
 			if ctx.Err() != nil {
 				return // the browser went away, says nothing about the service
 			}
@@ -319,7 +339,7 @@ func (h *networkHandler) Overview(w http.ResponseWriter, r *http.Request) {
 			}
 			s := &services[i]
 			for _, p := range s.Ports {
-				c := portCheck{Port: p, State: svcNoReply}
+				c := portCheck{Port: p, State: svcUnchecked}
 				if pr, ok := res[netip.AddrPortFrom(t, p)]; ok {
 					c.State = pr.state
 					if s.CheckedAt == nil || pr.at.Before(*s.CheckedAt) {
@@ -516,6 +536,15 @@ func (h *networkHandler) Firewall(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.WAN == name {
 		q.WAN = "" // the server itself goes out through this VPN
+	}
+	q.Outside = fwcheck.OutsideInterfaces(name, v6)
+	if r, err := model.ParseRoutes(iface.Routes); err == nil {
+		q.Routes = append(q.Routes, r...)
+	}
+	for i := range iface.Peers {
+		if r, err := model.ParseRoutes(iface.Peers[i].Routes); err == nil && iface.Peers[i].Active(now) {
+			q.Routes = append(q.Routes, r...)
+		}
 	}
 	admin := adminAllowed(h.o.AdminCIDRs)
 	for _, p := range iface.Peers {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -105,7 +106,7 @@ func TestFirewalldInterfaceWithoutZone(t *testing.T) {
 	wantResult(t, "peers", p.Result, Blocked)
 	// Not into public: forwarding there would also let the outside in.
 	if p.Level != LevelWarn || len(p.Fix) == 0 || p.Fix[0] != "sudo firewall-cmd --permanent --new-zone=wireguard" ||
-		p.Fix[1] != "sudo firewall-cmd --permanent --zone=wireguard --change-interface=wg0" {
+		!slices.Contains(p.Fix, "sudo firewall-cmd --permanent --zone=wireguard --change-interface=wg0") {
 		t.Errorf("peers: level %s fix %q", p.Level, p.Fix)
 	}
 	wantResult(t, "inbound", r.check("inbound").Result, Blocked)
@@ -118,7 +119,7 @@ func TestFirewalldInterfaceWithoutZone(t *testing.T) {
 	wantResult(t, "panel admin", r.panelFor("admin").Firewall, Allowed)
 	a2 := r.panelFor("admin2")
 	wantResult(t, "panel admin2", a2.Firewall, Blocked)
-	if a2.Level != LevelWarn || len(a2.Fix) != 2 || !strings.Contains(a2.Fix[0], "source address=10.10.0.4/32") {
+	if a2.Level != LevelWarn || len(a2.Fix) != 2 || !strings.Contains(a2.Fix[0], "source address=10.10.0.4 ") {
 		t.Errorf("admin2: %+v", a2)
 	}
 	if u := r.panelFor("user"); u.Level != LevelInfo || u.FixConfig != "10.10.0.3/32" {
