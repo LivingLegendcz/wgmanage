@@ -216,7 +216,7 @@ const I18N = {
 
     'svc.edit': 'Edit service',
     'svc.lead': 'For example a printer behind a router. The panel cannot find it by itself, because the router does the forwarding.',
-    'svc.peer': 'Through which peer', 'svc.address': 'Address in the VPN', 'svc.port': 'TCP ports', 'svc.s_partial': 'partly responds', 'svc.bad_ports': 'Ports are numbers from 1 to 65535, separated by commas.',
+    'svc.peer': 'Through which peer', 'svc.address': 'Address in the VPN', 'svc.port': 'TCP ports', 'svc.why': 'Status explained: {name}', 'svc.bad_ports': 'Ports are numbers from 1 to 65535, separated by commas.',
     'svc.hint': 'An empty address means the peer\'s own address. Separate more ports with a comma. The check only opens them and sends nothing, so a printer prints nothing.',
     'svc.need_peer': 'Add a peer first.', 'svc.delete_body': 'It only disappears from this overview. Nothing changes on the device or in the VPN.',
     'svc.s_open': 'responds', 'svc.s_closed': 'port closed', 'svc.s_no_reply': 'no reply', 'svc.s_peer_offline': 'peer offline',
@@ -463,7 +463,7 @@ const I18N = {
     'dev.web': 'Web', 'dev.other': 'Jiné',
 
     'svc.edit': 'Upravit službu', 'svc.lead': 'Třeba tiskárna za routerem. Panel ji sám najít nemůže, protože přesměrování dělá router.',
-    'svc.peer': 'Přes kterého peera', 'svc.address': 'Adresa ve VPN', 'svc.port': 'TCP porty', 'svc.s_partial': 'odpovídá jen část', 'svc.bad_ports': 'Porty jsou čísla od 1 do 65535 oddělená čárkou.',
+    'svc.peer': 'Přes kterého peera', 'svc.address': 'Adresa ve VPN', 'svc.port': 'TCP porty', 'svc.why': 'Vysvětlení stavu: {name}', 'svc.bad_ports': 'Porty jsou čísla od 1 do 65535 oddělená čárkou.',
     'svc.hint': 'Prázdná adresa znamená adresu samotného peera. Víc portů odděl čárkou. Kontrola je jen otevře a nic neposílá, takže tiskárna nic nevytiskne.',
     'svc.need_peer': 'Nejdřív přidej peera.', 'svc.delete_body': 'Zmizí jen z tohoto přehledu. Na zařízení ani ve VPN se nic nezmění.',
     'svc.s_open': 'odpovídá', 'svc.s_closed': 'port zavřený', 'svc.s_no_reply': 'neodpovídá', 'svc.s_peer_offline': 'peer offline',
@@ -709,7 +709,7 @@ const I18N = {
     'dev.web': 'Strona WWW', 'dev.other': 'Inne',
 
     'svc.edit': 'Edytuj usługę', 'svc.lead': 'Na przykład drukarka za routerem. Panel sam jej nie znajdzie, bo przekierowanie robi router.',
-    'svc.peer': 'Przez którego peera', 'svc.address': 'Adres w VPN', 'svc.port': 'Porty TCP', 'svc.s_partial': 'odpowiada częściowo', 'svc.bad_ports': 'Porty to liczby od 1 do 65535 oddzielone przecinkami.',
+    'svc.peer': 'Przez którego peera', 'svc.address': 'Adres w VPN', 'svc.port': 'Porty TCP', 'svc.why': 'Wyjaśnienie stanu: {name}', 'svc.bad_ports': 'Porty to liczby od 1 do 65535 oddzielone przecinkami.',
     'svc.hint': 'Pusty adres oznacza adres samego peera. Kilka portów oddziel przecinkami. Sprawdzenie tylko je otwiera i nic nie wysyła, więc drukarka nic nie wydrukuje.',
     'svc.need_peer': 'Najpierw dodaj peera.', 'svc.delete_body': 'Zniknie tylko z tego przeglądu. Na urządzeniu ani w VPN nic się nie zmieni.',
     'svc.s_open': 'odpowiada', 'svc.s_closed': 'port zamknięty', 'svc.s_no_reply': 'brak odpowiedzi', 'svc.s_peer_offline': 'peer offline',
@@ -956,7 +956,7 @@ const I18N = {
 
     'svc.edit': 'Editar servicio',
     'svc.lead': 'Por ejemplo, una impresora detrás de un router. El panel no puede encontrarla solo, porque la redirección la hace el router.',
-    'svc.peer': 'A través de qué peer', 'svc.address': 'Dirección en la VPN', 'svc.port': 'Puertos TCP', 'svc.s_partial': 'responde en parte', 'svc.bad_ports': 'Los puertos son números del 1 al 65535 separados por comas.',
+    'svc.peer': 'A través de qué peer', 'svc.address': 'Dirección en la VPN', 'svc.port': 'Puertos TCP', 'svc.why': 'Explicación del estado: {name}', 'svc.bad_ports': 'Los puertos son números del 1 al 65535 separados por comas.',
     'svc.hint': 'Una dirección vacía significa la del propio peer. Separa varios puertos con comas. La comprobación solo los abre y no envía nada, así que una impresora no imprime nada.',
     'svc.need_peer': 'Añade primero un peer.', 'svc.delete_body': 'Solo desaparece de este resumen. No cambia nada en el dispositivo ni en la VPN.',
     'svc.s_open': 'responde', 'svc.s_closed': 'puerto cerrado', 'svc.s_no_reply': 'sin respuesta', 'svc.s_peer_offline': 'peer desconectado',
@@ -1202,7 +1202,7 @@ const I18N = {
     'dev.none': '未设置', 'dev.phone': '手机', 'dev.computer': '电脑', 'dev.server': '服务器', 'dev.router': '路由器', 'dev.printer': '打印机', 'dev.storage': '存储',
     'dev.camera': '摄像头', 'dev.tv': '电视', 'dev.home': '智能家居', 'dev.web': '网站', 'dev.other': '其他',
 
-    'svc.edit': '编辑服务', 'svc.lead': '例如路由器后面的打印机。转发由路由器完成，面板无法自行发现它。', 'svc.peer': '经由哪个 Peer', 'svc.address': 'VPN 内地址', 'svc.port': 'TCP 端口', 'svc.s_partial': '部分有响应', 'svc.bad_ports': '端口为 1 到 65535 的数字，用逗号分隔。',
+    'svc.edit': '编辑服务', 'svc.lead': '例如路由器后面的打印机。转发由路由器完成，面板无法自行发现它。', 'svc.peer': '经由哪个 Peer', 'svc.address': 'VPN 内地址', 'svc.port': 'TCP 端口', 'svc.why': '状态说明：{name}', 'svc.bad_ports': '端口为 1 到 65535 的数字，用逗号分隔。',
     'svc.hint': '地址留空表示使用 Peer 自己的地址。多个端口用逗号分隔。检查只打开端口，不发送任何数据，因此打印机不会打印。', 'svc.need_peer': '请先添加 Peer。', 'svc.delete_body': '只会从此概览中移除，设备和 VPN 都不会改变。',
     'svc.s_open': '有响应', 'svc.s_closed': '端口关闭', 'svc.s_no_reply': '无响应', 'svc.s_peer_offline': 'Peer 离线', 'svc.s_unchecked': '未检查',
     'svc.s_invalid': '地址错误', 'svc.x_closed': '设备有回应，但该端口上没有服务。', 'svc.x_no_reply': '设备可能已关机，或连接被防火墙或路由器的转发阻止。',

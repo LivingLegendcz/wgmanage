@@ -1163,19 +1163,70 @@ async function checkNow(btn) {
 const stTag = (cls, text, title = '') => `<span class="st st-${cls}"${title ? ` title="${escHtml(title)}"` : ''}>${escHtml(text)}</span>`;
 const SVC_CLASS = { open: 'open', closed: 'fail', no_reply: 'fail', partial: 'warn', invalid: 'fail', not_routed: 'fail', peer_offline: 'none', unchecked: 'none' };
 
+const svcTag = state => stTag(SVC_CLASS[state] || 'none', t('svc.s_' + state), hasT('svc.x_' + state) ? t('svc.x_' + state) : '');
+// svcPorts lists every port with its state, failed ones first. Without a test
+// (peer offline, wrong address) all ports have the state of the service.
+const svcPorts = s => (s.checks || []).length
+  ? [...s.checks].sort((a, b) => (a.state === 'open') - (b.state === 'open'))
+  : (s.ports || []).map(port => ({ port, state: s.state }));
+
+// The explanation behind the (i): shown while the mouse is over it, or kept
+// open by a click, a tap or Enter until the next one, Escape or a click elsewhere.
+const tip = { id: '', pinned: false, timer: 0 };
+const tipButton = id => [...document.querySelectorAll('.info-btn')].find(b => b.dataset.id === id);
+
+function showWhy(id, pinned) {
+  clearTimeout(tip.timer);
+  const btn = tipButton(id);
+  const s = S.net && S.net.services.find(x => x.id === id);
+  if (tip.id && tip.id !== id) hideWhy();
+  if (!btn || !s) { hideWhy(); return; }
+  Object.assign(tip, { id, pinned });
+  const ports = svcPorts(s);
+  const el = $('svc-tip');
+  // One paragraph for each problem, with its ports when not all have it.
+  el.innerHTML = [...new Set(ports.map(p => p.state))].filter(x => x !== 'open').map(x => {
+    const list = ports.filter(p => p.state === x).map(p => p.port);
+    return `<div>${stTag(SVC_CLASS[x] || 'none', t('svc.s_' + x))}${list.length < ports.length ? ` <span class="t-mono">${list.join(', ')}</span>` : ''}${hasT('svc.x_' + x) ? `<p>${escHtml(t('svc.x_' + x))}</p>` : ''}</div>`;
+  }).join('');
+  el.classList.remove('hidden');
+  btn.setAttribute('aria-expanded', 'true');
+  placeWhy();
+}
+
+function placeWhy() {
+  const btn = tipButton(tip.id);
+  if (!btn) return;
+  const el = $('svc-tip'), r = btn.getBoundingClientRect(), gap = 6, edge = 8;
+  const below = r.bottom + gap + el.offsetHeight <= innerHeight - edge;
+  el.style.left = Math.max(edge, Math.min(r.left - 12, document.documentElement.clientWidth - el.offsetWidth - edge)) + 'px';
+  el.style.top = Math.max(edge, below ? r.bottom + gap : r.top - gap - el.offsetHeight) + 'px';
+}
+
+function hideWhy() {
+  clearTimeout(tip.timer);
+  const btn = tipButton(tip.id);
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  Object.assign(tip, { id: '', pinned: false });
+  $('svc-tip').classList.add('hidden');
+}
+
 function renderNetwork() {
   const body = $('net-body');
   if (!S.net) {
     body.innerHTML = `<tr><td colspan="5" class="state-cell">${S.iface ? (S.loadError ? escHtml(S.loadError) : t('common.loading')) : t('iface.none')}</td></tr>`;
     $('fw-body').innerHTML = '';
+    hideWhy();
     return;
   }
   const { peers, services } = S.net;
-  const stateTag = (state, text = '') => stTag(SVC_CLASS[state] || 'none', text + t('svc.s_' + state), hasT('svc.x_' + state) ? t('svc.x_' + state) : '');
-  // The ports are shown only here: a line for each tested one, otherwise
-  // (peer offline, wrong address) all of them with the common state.
-  const svcState = s => !(s.checks || []).length ? stateTag(s.state, (s.ports || []).length ? s.ports.join(', ') + ': ' : '')
-    : `<ul class="port-list">${s.checks.map(c => `<li>${stateTag(c.state, c.port + ': ')}</li>`).join('')}</ul>`;
+  // Every port is visible; what is wrong and why is in words behind the (i).
+  const svcState = s => {
+    const ports = svcPorts(s);
+    if (!ports.length) return svcTag(s.state);
+    return `<div class="ports"><ul>${ports.map(p => `<li class="port port-${SVC_CLASS[p.state] || 'none'}">${p.port}<span class="sr-only"> ${escHtml(t('svc.s_' + p.state))}</span></li>`).join('')}</ul>${ports.some(p => p.state !== 'open')
+      ? `<button class="info-btn" data-action="svc-info" data-id="${escHtml(s.id)}" aria-expanded="false" aria-describedby="svc-tip" aria-label="${escHtml(t('svc.why', { name: s.name }))}"><svg aria-hidden="true"><use href="#i-info"/></svg></button>` : ''}</div>`;
+  };
   const svcRow = s => `<tr class="net-svc">
       <td class="n-name"><div class="net-name">${deviceIcon(s.type)}<div><b>${escHtml(s.name)}</b>${s.checked_at ? `<div class="net-sub">${escHtml(t('net.checked', { ago: ago(s.checked_at) }))}</div>` : ''}</div></div></td>
       <td class="n-type">${escHtml(t('dev.' + (s.type || 'none')))}</td>
@@ -1202,8 +1253,11 @@ function renderNetwork() {
       + (p.id ? services.filter(s => s.peer_id === p.id).map(svcRow).join('') : '');
   });
   const known = new Set(peers.map(p => p.id));
+  const focused = document.activeElement.classList.contains('info-btn') ? document.activeElement.dataset.id : '';
   body.innerHTML = rows.concat(services.filter(s => !known.has(s.peer_id)).map(svcRow)).join('')
     || `<tr><td colspan="5" class="state-cell"><strong>${t('peers.empty', { iface: escHtml(S.iface) })}</strong></td></tr>`;
+  if (focused && tipButton(focused)) tipButton(focused).focus({ preventScroll: true });
+  if (tip.id) showWhy(tip.id, tip.pinned);
   renderFirewall();
 }
 
@@ -1431,6 +1485,7 @@ const actions = {
   'open-service': el => openService(el.dataset.id),
   'delete-service': el => deleteService(el.dataset.id),
   'net-check': el => checkNow(el),
+  'svc-info': el => (tip.id === el.dataset.id && tip.pinned ? hideWhy() : showWhy(el.dataset.id, true)),
   'copy-fix': el => copyText(el.parentElement.querySelector('pre').textContent, el),
   'open-iface-add': () => openIfaceAdd(),
   'open-detail': el => openDetail(el.dataset.id),
@@ -1484,6 +1539,7 @@ document.addEventListener('DOMContentLoaded', () => {
   applyI18n(document);
 
   document.addEventListener('click', e => {
+    if (tip.id && !e.target.closest('.info-btn, #svc-tip')) hideWhy();
     const chip = e.target.closest('.chip[data-days]');
     if (chip) { applyPreset(chip); return; }
     const dns = e.target.closest('.chip[data-dns]');
@@ -1544,6 +1600,15 @@ document.addEventListener('DOMContentLoaded', () => {
   $('service-type').addEventListener('change', suggestPort);
   $('service-peer').addEventListener('change', servicePeerChanged);
   $('net-body').addEventListener('change', e => { if (e.target.dataset.device) setDevice(e.target); });
+  document.addEventListener('pointerover', e => {
+    if (e.pointerType !== 'mouse' || tip.pinned) return;
+    const btn = e.target.closest('.info-btn');
+    if (btn) showWhy(btn.dataset.id, false);
+    else if (e.target.closest('#svc-tip')) clearTimeout(tip.timer);
+    else if (tip.id) { clearTimeout(tip.timer); tip.timer = setTimeout(hideWhy, 200); }
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && tip.id) hideWhy(); });
+  for (const ev of ['scroll', 'resize']) window.addEventListener(ev, placeWhy, { passive: true, capture: true });
   $('iface-form').addEventListener('submit', addIface);
   $('confirm-modal').addEventListener('close', () => {
     if (confirmResolve) { confirmResolve($('confirm-modal').returnValue === 'ok'); confirmResolve = null; }

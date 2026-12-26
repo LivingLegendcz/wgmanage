@@ -451,7 +451,7 @@ Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí
 
 - **Zařízení.** Všichni peeři se stavem a typem, který jim vybereš (telefon, router, …). Vypíšou se i peeři přidaní do WireGuardu ručně.
 - **Služby.** Věci za peerem, třeba tiskárna za routerem, který přesměrovává port 9100.
-  Služba může mít víc TCP portů (`9100, 515`), každý se kontroluje a ukazuje zvlášť. Přesměrování v routeru wgmanage nevidí, proto je
+  Služba může mít víc TCP portů (`9100, 515`), každý se kontroluje zvlášť. V řádku jsou všechny porty, ty s chybou první; co je špatně a proč, vysvětlí ikona (i). Přesměrování v routeru wgmanage nevidí, proto je
   přidáváš ručně. Když je záložka otevřená, server nejvýš jednou za minutu otevře TCP port a hned ho zavře, nic neposílá (tiskárna by to
   vytiskla). Adresa musí vést k danému peerovi a server ji zkouší jen tehdy, když k ní jeho vlastní cesta vede přes WireGuard (jinak
   „nesměrováno“), takže nejde oslovit nic mimo VPN.

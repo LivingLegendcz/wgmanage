@@ -425,9 +425,23 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
 .net-name b { font-weight: 600; overflow-wrap: anywhere; }
 .net-svc .net-name { padding-left: 26px; }
 .net-svc .net-name b { font-weight: 500; }
-.net-svc .st { white-space: normal; max-width: 220px; text-align: left; }
-.net-svc .st::before { flex: none; }
-.port-list { list-style: none; display: grid; gap: 2px; }
+.ports { display: inline-flex; align-items: flex-start; gap: 6px; }
+.ports ul { list-style: none; display: flex; flex-wrap: wrap; gap: 4px; max-width: 276px; }
+/* One width for all, so that the ports line up; the mark says the state without colour. */
+.port { display: inline-flex; align-items: center; gap: 5px; width: 66px; height: 22px; padding: 0 6px; border: 1px solid transparent; border-radius: 2px; font: 500 12px/1 var(--mono); }
+.port::before { flex: none; width: 10px; text-align: center; font: 700 11px/1 var(--sans); }
+.port-open { color: var(--ok); background: var(--ok-bg); }
+.port-open::before { content: "\2713"; }
+.port-fail { color: var(--bad); background: var(--bad-bg); border-color: currentColor; }
+.port-fail::before { content: "\2715"; }
+.port-none { color: var(--ink-2); border-color: var(--line); }
+.port-none::before { content: "\2013"; }
+.info-btn { display: inline-grid; place-items: center; width: 24px; height: 24px; margin: -1px 0; border: 0; border-radius: 50%; background: none; color: var(--ink-3); cursor: pointer; }
+.info-btn:hover, .info-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.svc-tip { position: fixed; z-index: 15; min-width: 180px; max-width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow: auto; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 6px 20px rgb(0 0 0 / .16); font-size: 12.5px; }
+.svc-tip > div + div { margin-top: 10px; }
+.svc-tip .t-mono { overflow-wrap: anywhere; white-space: normal; margin-left: 4px; }
+.svc-tip p { margin-top: 3px; color: var(--ink-2); }
 #service-modal .field-row { grid-template-columns: 1fr 160px; }
 .net-sub { font-size: 12px; color: var(--ink-3); }
 .net select { margin-left: -11px; field-sizing: content; min-height: 28px; padding: 2px 24px 2px 6px; font-size: 12.5px; border-color: transparent; background-color: transparent; }
@@ -466,6 +480,9 @@ dialog::backdrop { background: rgba(17, 18, 19, .42); }
   .net td { display: block; padding: 0; border: 0; background: none !important; }
   .net td.n-name { grid-column: 1; }
   .net td.n-state { grid-column: 2; grid-row: 1; text-align: right; }
+  .info-btn { width: 32px; height: 32px; margin: -5px -8px -5px 0; }
+  .net .net-svc td.n-state:has(.ports) { grid-column: 1 / -1; grid-row: 2; text-align: left; margin: 4px 0; }
+  .net-svc .ports { display: flex; justify-content: space-between; }
   .net td.n-addr { grid-column: 1; align-self: center; }
   .net td.n-type { grid-column: 2; grid-row: 2; text-align: right; }
   .net .net-svc td.n-type { display: none; } /* the icon says it */
