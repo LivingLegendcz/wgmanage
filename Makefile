@@ -4,6 +4,10 @@ CMD      := ./cmd/wgmanage
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS  := -ldflags "-X main.version=$(VERSION) -s -w"
 
+# Pinned on purpose; keep in sync with .github/workflows/ci.yml
+STATICCHECK_VERSION := v0.8.2
+GOVULNCHECK_VERSION := v1.11.0
+
 .PHONY: build test lint vulncheck cover e2e e2e-vm install install-prebuilt release uninstall clean
 
 build:
@@ -17,10 +21,10 @@ test:
 lint:
 	@test -z "$$(gofmt -l .)" || { echo "gofmt:"; gofmt -l .; exit 1; }
 	go vet ./...
-	go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 
 vulncheck:
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 cover:
 	go test -race -coverprofile=coverage.out ./...
