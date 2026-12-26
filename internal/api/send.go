@@ -85,6 +85,7 @@ func (h *SendHandler) SendThreema(w http.ResponseWriter, r *http.Request) {
 	peerID := chi.URLParam(r, "peer")
 
 	if h.threema.GatewayID == "" || h.threema.APISecret == "" {
+		//lint:ignore ST1005 Threema is a proper noun
 		jsonError(w, fmt.Errorf("Threema is not configured in config.toml ([threema] gateway_id and api_secret)"), http.StatusServiceUnavailable)
 		return
 	}

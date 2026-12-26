@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to commit SHAs and tools to exact versions, so a hijacked
+# tag or release is not picked up on its own. Bump them by hand; the comment
+# after each SHA is the release it belongs to.
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -25,10 +29,10 @@ jobs:
         # "go.mod" = the minimum version the module declares, "stable" = latest release.
         go: [go.mod, stable]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go != 'go.mod' && matrix.go || '' }}
           go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
@@ -50,20 +54,15 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Current tool releases need a newer Go than the module's minimum, so
-      # build them with stable Go first, then lint with the go.mod version.
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-          cache: false
-      - name: Install staticcheck
-        run: go install honnef.co/go/tools/cmd/staticcheck@latest
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # Same version as STATICCHECK_VERSION in the Makefile.
+      - name: Install staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
@@ -82,15 +81,9 @@ jobs:
   vulncheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-          cache: false
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
       # Release binaries are built with the toolchain directive from go.mod
       # (falling back to the go line), and stdlib vulnerabilities depend on
       # it, so check against exactly that version.
@@ -100,16 +93,20 @@ jobs:
           v=$(sed -n 's/^toolchain go//p' go.mod)
           [ -n "$v" ] || v=$(sed -n 's/^go //p' go.mod)
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ steps.toolchain.outputs.version }}
+      # Same version as GOVULNCHECK_VERSION in the Makefile. The vulnerability
+      # database is not pinned: every run downloads the current one.
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - name: govulncheck
         run: "$HOME/go/bin/govulncheck ./..."
 
   systemd-unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: systemd-analyze verify
