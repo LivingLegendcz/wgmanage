@@ -583,22 +583,22 @@ func (h *networkHandler) Firewall(w http.ResponseWriter, r *http.Request) {
 // default route in custom mode) counts as internet instead.
 func clientRoutes(iface *model.Interface, now time.Time, internet bool, route func(netip.Addr) (string, error)) ([]fwcheck.RouteQuery, bool) {
 	ifaceRoutes, _ := model.ParseRoutes(iface.Routes)
+	conflicts := iface.IPConflicts(now) // never configured in WireGuard
 	outs := map[netip.Prefix]string{}
 	var out []fwcheck.RouteQuery
 	for i := range iface.Peers {
 		p := &iface.Peers[i]
 		a, err := netip.ParsePrefix(p.PrimaryAddrIn(iface.Subnet))
-		if err != nil || !p.Active(now) {
+		if _, bad := conflicts[p.ID]; err != nil || bad || !p.Active(now) {
 			continue
 		}
 		src := netip.PrefixFrom(a.Addr().Unmap(), a.Addr().Unmap().BitLen())
 		peerRoutes, _ := model.ParseRoutes(p.Routes)
-		var nets []netip.Prefix
-		switch iface.EffectiveRouteMode(p) {
-		case model.RouteSplit, model.RouteFullLAN:
-			nets = append(append(nets, ifaceRoutes...), peerRoutes...)
-		case model.RouteCustom:
-			nets = peerRoutes
+		// Custom: exactly the peer's networks. The other modes send the
+		// interface's networks too (in full ones as part of everything).
+		nets := peerRoutes
+		if iface.EffectiveRouteMode(p) != model.RouteCustom {
+			nets = append(append([]netip.Prefix{}, ifaceRoutes...), peerRoutes...)
 		}
 		for _, n := range nets {
 			n = n.Masked()

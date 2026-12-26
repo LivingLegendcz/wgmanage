@@ -161,7 +161,8 @@ func TestClientRoutes(t *testing.T) {
 	if !internet {
 		t.Error("custom 0.0.0.0/0 is the internet")
 	}
-	want := []string{"10.10.10.3/32>192.168.10.0/24@ens4", "10.10.10.3/32>192.168.50.0/24@ens4"}
+	want := []string{"10.10.10.3/32>192.168.10.0/24@ens4", "10.10.10.3/32>192.168.50.0/24@ens4",
+		"10.10.10.4/32>192.168.10.0/24@ens4", "10.10.10.4/32>172.16.0.0/16@ens4"}
 	var have []string
 	for _, r := range got {
 		have = append(have, r.Src.String()+">"+r.Dst.String()+"@"+r.Out)

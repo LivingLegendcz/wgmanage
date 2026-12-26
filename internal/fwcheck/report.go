@@ -7,7 +7,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"slices"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -245,16 +245,20 @@ func (rs *Ruleset) Report(q Query) Report {
 		if wanZone == "" || !plainName(q.Iface) {
 			return nil
 		}
-		egress := []string{wanZone}
-		for _, r := range q.Routes {
-			if r.Out == "" || r.Out == q.Iface {
-				continue
+		zoneOf := func(r RouteQuery) string {
+			switch r.Out {
+			case "":
+				return wanZone // not known: no way past the WAN zone's rejects
+			case q.Iface, "lo":
+				return "" // behind a peer or the server itself: no policy
 			}
-			if z, _ := rs.zone(Packet{In: r.Out, Proto: unix.IPPROTO_UDP, DstPort: q.ListenPort}); z != "" && z != WireguardZone && !slices.Contains(egress, z) {
-				egress = append(egress, z)
+			z, _ := rs.zone(Packet{In: r.Out, Proto: unix.IPPROTO_UDP, DstPort: q.ListenPort})
+			if z == WireguardZone {
+				return ""
 			}
+			return z
 		}
-		return wireguardZone(q, rep.Zone, egress)
+		return wireguardZone(q, rep.Zone, wanZone, zoneOf)
 	}
 
 	peers := Check{ID: "peers", Level: LevelOK, Result: rs.Check(Packet{In: q.Iface, Out: q.Iface, V6: v6, Src: q.Subnet, Dst: q.Subnet})}
@@ -401,17 +405,20 @@ var localNets = []netip.Prefix{
 const (
 	WireguardZone   = "wireguard"
 	WireguardPolicy = "wireguard-out"
+	// WireguardRoutesPolicy: to networks clients route behind other zones.
+	WireguardRoutesPolicy = "wireguard-routes"
 )
 
 // wireguardZone moves the WireGuard interface from oldZone into a zone of
-// its own: forwarding between peers stays inside it, the way out is a
-// policy to the egress zones (the internet's first), and nothing from them
-// gets in. What the server itself offered the VPN in oldZone (services,
+// its own: forwarding between peers stays inside it, the way out to the
+// internet is a policy to wanZone, and nothing from outside gets in.
+// Networks clients route behind other zones (zoneOf, "" = no policy
+// needed) get a second policy that lets only their peers through. What the server itself offered the VPN in oldZone (services,
 // ports, protocols, rich rules, the SSH a remote admin needs) is copied, so
 // the move takes nothing away; admin peers also get the panel. The policy
 // leads to the internet, and each peer to the networks it routes, not to
 // other local networks of the server.
-func wireguardZone(q Query, oldZone string, egress []string) []string {
+func wireguardZone(q Query, oldZone, wanZone string, zoneOf func(RouteQuery) string) []string {
 	cmd := func(f string, a ...any) string { return "sudo firewall-cmd --permanent " + fmt.Sprintf(f, a...) }
 	out := []string{
 		cmd("--new-zone=%s", WireguardZone),
@@ -436,31 +443,21 @@ func wireguardZone(q Query, oldZone string, egress []string) []string {
 				WireguardZone, fam, p.Addr, q.Panel.Addr(), q.Panel.Port()))
 		}
 	}
-	if !q.NeedInternet && len(q.Routes) == 0 {
-		return append(out, "sudo firewall-cmd --reload")
-	}
 	fam := func(p netip.Prefix) string {
 		if p.Addr().Is4() {
 			return "ipv4"
 		}
 		return "ipv6"
 	}
-	pol := func(f string, a ...any) string { return cmd("--policy=%s ", WireguardPolicy) + fmt.Sprintf(f, a...) }
-	out = append(out,
-		cmd("--new-policy=%s", WireguardPolicy),
-		pol("--add-ingress-zone=%s", WireguardZone),
-	)
-	for _, z := range egress {
-		out = append(out, pol("--add-egress-zone=%s", z))
-	}
-	// Each peer to its own routes, before the rejects below (priority -1).
+	// Each peer to its own routes: in the internet policy before its
+	// rejects (priority -1), in the other one as all it lets through.
+	accepts := map[string][]string{} // zone -> rich rules
+	var zones []string
 	seen := map[RouteQuery]bool{}
 	for _, r := range q.Routes {
-		if r.Out == q.Iface || fam(r.Src) != fam(r.Dst) {
-			continue // behind a peer: forwarded inside the zone
-		}
 		k := RouteQuery{Src: r.Src.Masked(), Dst: r.Dst.Masked()}
-		if seen[k] {
+		z := zoneOf(r)
+		if z == "" || seen[k] || fam(k.Src) != fam(k.Dst) {
 			continue
 		}
 		seen[k] = true
@@ -468,14 +465,42 @@ func wireguardZone(q Query, oldZone string, egress []string) []string {
 		if k.Src.IsSingleIP() {
 			src = k.Src.Addr().String()
 		}
-		out = append(out, pol("--add-rich-rule='rule priority=-1 family=%s source address=%s destination address=%s accept'", fam(k.Dst), src, k.Dst))
-	}
-	if q.NeedInternet {
-		// Everything else but local networks.
-		out = append(out, pol("--set-target=ACCEPT"))
-		for _, n := range localNets {
-			out = append(out, pol("--add-rich-rule='rule family=%s destination address=%s reject'", fam(n), n))
+		if _, ok := accepts[z]; !ok {
+			zones = append(zones, z)
 		}
+		accepts[z] = append(accepts[z], fmt.Sprintf("--add-rich-rule='rule priority=-1 family=%s source address=%s destination address=%s accept'", fam(k.Dst), src, k.Dst))
+	}
+	policy := func(name string, egress []string, rules []string) {
+		pol := func(a string) string { return cmd("--policy=%s %s", name, a) }
+		out = append(out, cmd("--new-policy=%s", name), pol("--add-ingress-zone="+WireguardZone))
+		for _, z := range egress {
+			out = append(out, pol("--add-egress-zone="+z))
+		}
+		for _, r := range rules {
+			out = append(out, pol(r))
+		}
+	}
+	if q.NeedInternet || len(accepts[wanZone]) > 0 {
+		rules := accepts[wanZone]
+		if q.NeedInternet {
+			// Everything else but local networks.
+			rules = append(rules, "--set-target=ACCEPT")
+			for _, n := range localNets {
+				rules = append(rules, fmt.Sprintf("--add-rich-rule='rule family=%s destination address=%s reject'", fam(n), n))
+			}
+		}
+		policy(WireguardPolicy, []string{wanZone}, rules)
+	}
+	var other []string
+	var otherRules []string
+	for _, z := range zones {
+		if z != wanZone {
+			other = append(other, z)
+			otherRules = append(otherRules, accepts[z]...)
+		}
+	}
+	if len(other) > 0 {
+		policy(WireguardRoutesPolicy, other, otherRules)
 	}
 	return append(out, "sudo firewall-cmd --reload")
 }
@@ -499,9 +524,13 @@ func OutsideInterfaces(wgIface string, v6 bool) []OutsideIface {
 	}
 	if ents, err := os.ReadDir("/sys/class/net"); err == nil {
 		for _, e := range ents {
-			_, dev := os.Stat("/sys/class/net/" + e.Name() + "/device")
-			_, master := os.Stat("/sys/class/net/" + e.Name() + "/master")
-			if dev == nil && master != nil { // a port of a bridge or bond: packets arrive on the master
+			if _, err := os.Stat("/sys/class/net/" + e.Name() + "/device"); err != nil {
+				continue
+			}
+			// A port of a bridge or bond: packets arrive on the master.
+			if m, err := os.Readlink("/sys/class/net/" + e.Name() + "/master"); err == nil {
+				names[filepath.Base(m)] = true
+			} else {
 				names[e.Name()] = true
 			}
 		}

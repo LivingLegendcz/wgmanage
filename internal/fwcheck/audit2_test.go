@@ -119,9 +119,20 @@ func TestRecipeKeepsServicesAndLocalNetworks(t *testing.T) {
 	wantResult(t, "peer to a private network", tcp("wg0", "ens4", "10.10.10.3/32", "192.168.50.9/32", 80), Blocked)
 }
 
+// zoneByOut: ens4 is in zone home, wg0 needs no policy, the rest is public.
+func zoneByOut(r RouteQuery) string {
+	switch r.Out {
+	case "ens4":
+		return "home"
+	case "wg0":
+		return ""
+	}
+	return "public"
+}
+
 func TestRecipeCommands(t *testing.T) {
 	q := userQuery()
-	fix := wireguardZone(q, "public", []string{"public"})
+	fix := wireguardZone(q, "public", "public", zoneByOut)
 	for _, want := range []string{
 		`for s in $(sudo firewall-cmd --permanent --zone=public --list-services); do sudo firewall-cmd --permanent --zone=wireguard --add-service="$s"; done`,
 		`for p in $(sudo firewall-cmd --permanent --zone=public --list-protocols); do sudo firewall-cmd --permanent --zone=wireguard --add-protocol="$p"; done`,
@@ -140,8 +151,8 @@ func TestRecipeCommands(t *testing.T) {
 	// stay whole for everybody else.
 	lan := RouteQuery{Src: netip.MustParsePrefix("10.10.10.3/32"), Dst: netip.MustParsePrefix("192.168.50.0/24"), Out: "ens4"}
 	q.Routes = []RouteQuery{lan, lan, {Src: lan.Src, Dst: netip.MustParsePrefix("192.168.77.0/24"), Out: "wg0"}}
-	fix = wireguardZone(q, "public", []string{"public", "home"})
-	accept := `sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule priority=-1 family=ipv4 source address=10.10.10.3 destination address=192.168.50.0/24 accept'`
+	fix = wireguardZone(q, "public", "public", zoneByOut)
+	accept := `sudo firewall-cmd --permanent --policy=wireguard-routes --add-rich-rule='rule priority=-1 family=ipv4 source address=10.10.10.3 destination address=192.168.50.0/24 accept'`
 	n := 0
 	for _, l := range fix {
 		if l == accept {
@@ -152,13 +163,23 @@ func TestRecipeCommands(t *testing.T) {
 		}
 	}
 	if n != 1 || !slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=192.168.0.0/16 reject'`) ||
-		!slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=home`) {
+		!slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-routes --add-egress-zone=home`) ||
+		slices.Contains(fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=home`) ||
+		slices.ContainsFunc(fix, func(l string) bool { return strings.Contains(l, "wireguard-routes --set-target") }) {
 		t.Errorf("routed network: %q", fix)
 	}
+	// Behind the WAN zone: in the internet policy, before its rejects.
+	q.Routes = []RouteQuery{{Src: lan.Src, Dst: lan.Dst, Out: "ens3"}}
+	fix = wireguardZone(q, "public", "public", zoneByOut)
+	if !slices.Contains(fix, strings.Replace(accept, "wireguard-routes", "wireguard-out", 1)) ||
+		slices.ContainsFunc(fix, func(l string) bool { return strings.Contains(l, "wireguard-routes") }) {
+		t.Errorf("route behind the WAN zone: %q", fix)
+	}
+	q.Routes = []RouteQuery{lan}
 
 	// No client goes to the internet: only the routed networks, no ACCEPT.
 	q.NeedInternet = false
-	fix = wireguardZone(q, "public", []string{"public"})
+	fix = wireguardZone(q, "public", "public", zoneByOut)
 	if slices.ContainsFunc(fix, func(l string) bool {
 		return strings.Contains(l, "--set-target=ACCEPT") || strings.Contains(l, "reject")
 	}) ||
@@ -166,7 +187,7 @@ func TestRecipeCommands(t *testing.T) {
 		t.Errorf("routes only: %q", fix)
 	}
 	q.Routes = nil
-	fix = wireguardZone(q, "public", []string{"public"})
+	fix = wireguardZone(q, "public", "public", zoneByOut)
 	if slices.ContainsFunc(fix, func(l string) bool { return strings.Contains(l, "policy") }) {
 		t.Errorf("policy without a need: %q", fix)
 	}
@@ -177,7 +198,7 @@ func TestRecipeEgressForRoutes(t *testing.T) {
 	q := userQuery()
 	q.Routes = []RouteQuery{{Src: netip.MustParsePrefix("10.10.10.3/32"), Dst: netip.MustParsePrefix("192.168.50.0/24"), Out: "ens4"}}
 	in := fixture(t, "firewalld-second-outside").Report(q).check("inbound")
-	if !slices.Contains(in.Fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=home`) ||
+	if !slices.Contains(in.Fix, `sudo firewall-cmd --permanent --policy=wireguard-routes --add-egress-zone=home`) ||
 		!slices.Contains(in.Fix, `sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=public`) {
 		t.Errorf("egress zones: %q", in.Fix)
 	}
