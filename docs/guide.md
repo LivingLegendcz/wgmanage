@@ -472,6 +472,7 @@ The **Network** tab shows what is in the VPN and whether the server's firewall l
 - **Firewall.** Read-only answers for this interface: is the WireGuard port open, do peers reach each other, the internet and the services,
   and who can open the panel (the firewall and `allowed_admin_cidrs` together), and that nothing from outside can open a connection into the VPN.
   Allowed and blocked items have their own tables; what needs attention comes first.
+  A service has one state for all its ports, the (i) lists them.
   With firewalld, a blocked item shows the commands that allow it.
   Rules that do not concern the VPN never leave the server process.
 

@@ -467,6 +467,7 @@ Záložka **Síť** ukazuje, co je ve VPN a jestli to firewall na serveru pustí
 - **Firewall.** Odpovědi jen pro čtení a jen pro tento interface: jestli je otevřený port WireGuardu, jestli se peeři dostanou k sobě,
   na internet a ke službám, kdo otevře panel (firewall a `allowed_admin_cidrs` dohromady) a že zvenku nejde otevřít spojení do VPN.
   Povolené a blokované položky mají vlastní tabulky, co není v pořádku, je nahoře.
+  Služba má jeden stav pro všechny porty, vypíše je ikona (i).
   S firewalld se u blokované položky ukážou
   příkazy, které ji povolí. Pravidla, která se VPN netýkají, proces serveru nikdy neopustí.
 
