@@ -52,16 +52,63 @@ func noWarnings(t *testing.T, name string, r Report) {
 	}
 }
 
-// A server set up by the commands of the 2026-12-25 audit (wg0 in zone
-// wireguard, a policy with target ACCEPT to public, eth0 and eth1 in
-// public) gets no warning from the stricter checks.
-func TestOwnZoneSetupNoFalseAlarm(t *testing.T) {
+// wg0 in a zone of its own with a policy to public that has target ACCEPT
+// and no rejects: nothing gets in, but peers reach local networks behind
+// the server (the provider's, the metadata service). Only that warns, and
+// the fix adds the rejects to the policy.
+func TestOwnZoneWithoutRejects(t *testing.T) {
 	r := fixture(t, "firewalld-own-zone2").Report(userQuery())
 	if r.Zone != WireguardZone {
 		t.Errorf("zone %q", r.Zone)
 	}
 	wantResult(t, "inbound", r.check("inbound").Result, Blocked)
+	l := r.check("local_nets")
+	wantResult(t, "local nets", l.Result, Allowed)
+	want := []string{
+		"sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=10.0.0.0/8 reject'",
+		"sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=100.64.0.0/10 reject'",
+		"sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=172.16.0.0/12 reject'",
+		"sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=192.168.0.0/16 reject'",
+		"sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=169.254.0.0/16 reject'",
+		"sudo firewall-cmd --reload",
+	}
+	if l.Level != LevelWarn || !slices.Equal(l.Fix, want) {
+		t.Errorf("local_nets: %+v", l)
+	}
+	r.Checks = slices.DeleteFunc(r.Checks, func(c Check) bool { return c.ID == "local_nets" })
 	noWarnings(t, "firewalld-own-zone2", r)
+}
+
+// After the rejects, local networks are closed, also the metadata address;
+// a network one peer routes on purpose does not count.
+func TestLocalNetsClosed(t *testing.T) {
+	r := fixture(t, "firewalld-recipe").Report(userQuery())
+	if l := r.check("local_nets"); l.Result != Blocked || l.Level != LevelOK || len(l.Fix) != 0 {
+		t.Errorf("recipe: %+v", l)
+	}
+	rs := fixture(t, "firewalld-recipe-route")
+	q := userQuery()
+	wantResult(t, "route not known", rs.Report(q).check("local_nets").Result, Partial)
+	q.Routes = []RouteQuery{{Src: netip.MustParsePrefix("10.20.30.3/32"), Dst: netip.MustParsePrefix("192.168.50.0/24"), Out: "eth1"}}
+	wantResult(t, "route known", rs.Report(q).check("local_nets").Result, Blocked)
+	// Forwarding off: nothing leaves the VPN at all.
+	q = userQuery()
+	q.Forwarding = false
+	wantResult(t, "no forwarding", fixture(t, "firewalld-own-zone2").Report(q).check("local_nets").Result, Blocked)
+}
+
+func TestFreeHost(t *testing.T) {
+	p := netip.MustParsePrefix
+	rq := func(s string) []RouteQuery { return []RouteQuery{{Dst: p(s)}} }
+	if h := freeHost(p("169.254.0.0/16"), rq("169.254.1.0/24")); h != p("169.254.169.254/32") {
+		t.Errorf("metadata first: %v", h)
+	}
+	if h := freeHost(p("192.168.0.0/16"), rq("192.168.0.0/24")); !h.IsValid() || p("192.168.0.0/24").Contains(h.Addr()) {
+		t.Errorf("192.168: %v", h)
+	}
+	if h := freeHost(p("10.0.0.0/8"), rq("10.0.0.0/8")); h.IsValid() {
+		t.Errorf("all routed: %v", h)
+	}
 }
 
 // L1: traffic from outside may come through any outside interface, not
@@ -216,4 +263,22 @@ func TestRecipeRouteOfOnePeer(t *testing.T) {
 	}
 	wantResult(t, "peer with the route", tcp("10.20.30.3/32"), Allowed)
 	wantResult(t, "other peer", tcp("10.20.30.2/32"), Blocked)
+}
+
+// wg0 in its own zone, the policy out rejects local networks: they are
+// closed, the internet stays open, and traffic between peers (inside one
+// of those networks, but not through the policy) stays allowed.
+func TestOwnZoneWithRejects(t *testing.T) {
+	r := fixture(t, "firewalld-own-zone-rejects").Report(userQuery())
+	wantResult(t, "local nets", r.check("local_nets").Result, Blocked)
+	wantResult(t, "internet", r.check("internet").Result, Allowed)
+	wantResult(t, "internet NAT", r.check("internet").NAT, Allowed)
+	wantResult(t, "peers", r.check("peers").Result, Allowed)
+	wantResult(t, "printer", r.Services[0].Result, Allowed)
+	noWarnings(t, "firewalld-own-zone-rejects", r)
+	for _, c := range r.Checks {
+		if c.Level != LevelOK {
+			t.Errorf("%s: %s %s", c.ID, c.Result, c.Level)
+		}
+	}
 }

@@ -1337,10 +1337,11 @@ function renderFirewall() {
   };
   const checks = fw.checks.map(c => {
     let x = c, note = c.result === 'allowed' ? '' : t(c.result === 'blocked' ? `fw.x_${c.id}` : 'fw.x_' + c.result);
-    // Here "blocked" is the good answer: nothing from outside gets into the VPN.
-    if (c.id === 'inbound') {
+    // Here "blocked" is the good answer: nothing from outside gets into the
+    // VPN, and peers do not get into local networks behind the server.
+    if (c.id === 'inbound' || c.id === 'local_nets') {
       x = { ...c, result: { allowed: 'open', blocked: 'closed' }[c.result] || c.result, fix_label: 'fw.fix_close' };
-      note = c.result === 'blocked' ? '' : t(c.result === 'unknown' ? 'fw.x_unknown' : 'fw.x_inbound');
+      note = c.result === 'blocked' ? '' : t(c.result === 'unknown' ? 'fw.x_unknown' : 'fw.x_' + c.id);
     }
     if (c.id === 'internet' && c.result === 'allowed' && c.nat !== 'allowed') { x = { ...c, result: c.nat === 'blocked' ? 'no_nat' : 'unknown' }; note = t('fw.x_nat'); }
     return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);

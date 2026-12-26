@@ -147,6 +147,135 @@ func (rs *Ruleset) backend() string {
 	return b
 }
 
+// localNets answers whether peers reach private and link-local networks
+// behind the outside interfaces, like the provider's internal network or
+// the cloud metadata service on 169.254.169.254. A network a peer routes
+// on purpose is checked at an address outside that route.
+func (rs *Ruleset) localNets(q Query, outside []OutsideIface, rep Report, sharedZone bool, ownZone func() []string) Check {
+	v6 := q.Subnet.Addr().Is6()
+	c := Check{ID: "local_nets", Level: LevelOK, Result: Blocked}
+	policy := ""
+	for _, n := range localNets {
+		if n.Addr().Is6() != v6 {
+			continue
+		}
+		dst := n
+		if routed(n, q.Routes) {
+			dst = freeHost(n, q.Routes)
+			if !dst.IsValid() {
+				continue // all of it is routed on purpose
+			}
+		}
+		for _, o := range outside {
+			p := Packet{In: q.Iface, Out: o.Name, V6: v6, Src: q.Subnet, Dst: dst}
+			r, _ := rs.check(p, func(from, to chainKey, _ rule) {
+				if name, ok := strings.CutPrefix(to.name, "filter_FWD_policy_"); ok && to.table.name == firewalldTable && policy == "" {
+					for _, suf := range []string{"_pre", "_log", "_deny", "_allow", "_post"} {
+						name = strings.TrimSuffix(name, suf)
+					}
+					policy = name
+				}
+			})
+			if !q.Forwarding {
+				r = Blocked
+			}
+			c.Result = worse(c.Result, r)
+		}
+	}
+	switch c.Result {
+	case Allowed, Partial:
+		c.Level = LevelWarn
+		switch {
+		case sharedZone:
+			c.Fix = ownZone()
+		case policy != "" && plainName(policy):
+			// The policy that lets peers out gets the rejects of the zone recipe.
+			for _, n := range localNets {
+				if n.Addr().Is6() != v6 {
+					continue
+				}
+				fam := "ipv4"
+				if v6 {
+					fam = "ipv6"
+				}
+				c.Fix = append(c.Fix, fmt.Sprintf("sudo firewall-cmd --permanent --policy=%s --add-rich-rule='rule family=%s destination address=%s reject'", policy, fam, n))
+			}
+			c.Fix = append(c.Fix, "sudo firewall-cmd --reload")
+		}
+	case Unknown:
+		c.Level = LevelInfo
+	}
+	return c
+}
+
+// publicNets are large blocks of public addresses that stand for the
+// internet; together they leave out every network in localNets.
+func publicNets(v6 bool) []netip.Prefix {
+	if v6 {
+		return []netip.Prefix{netip.MustParsePrefix("2000::/3")}
+	}
+	return []netip.Prefix{
+		netip.MustParsePrefix("1.0.0.0/8"), netip.MustParsePrefix("8.0.0.0/7"),
+		netip.MustParsePrefix("128.0.0.0/3"), netip.MustParsePrefix("200.0.0.0/5"),
+	}
+}
+
+// merge combines answers for parts of one question: the same answer stays,
+// different ones make it partial (unknown wins).
+func merge(a, b Result) Result {
+	switch {
+	case a == b:
+		return a
+	case a == Unknown || b == Unknown:
+		return Unknown
+	}
+	return Partial
+}
+
+// routed reports whether a route of some peer overlaps n.
+func routed(n netip.Prefix, routes []RouteQuery) bool {
+	for _, r := range routes {
+		if r.Dst.Overlaps(n) {
+			return true
+		}
+	}
+	return false
+}
+
+// freeHost returns an address in n that no route covers (invalid if none of
+// the few tried is free); 169.254.169.254 first, the metadata service.
+func freeHost(n netip.Prefix, routes []RouteQuery) netip.Prefix {
+	try := []netip.Addr{netip.MustParseAddr("169.254.169.254")}
+	a := n.Masked().Addr()
+	for i := 0; i < 64 && n.Contains(a); i++ {
+		try = append(try, a)
+		// Next try: halfway through the rest of n, so that a few tries
+		// cover networks routed at either end.
+		b := a.AsSlice()
+		bit := n.Bits() + i/2 + 1
+		if bit >= len(b)*8 {
+			break
+		}
+		b[bit/8] |= 0x80 >> (bit % 8)
+		a, _ = netip.AddrFromSlice(b)
+	}
+	for _, h := range try {
+		if !n.Contains(h) {
+			continue
+		}
+		free := true
+		for _, r := range routes {
+			if r.Dst.Contains(h) {
+				free = false
+			}
+		}
+		if free {
+			return netip.PrefixFrom(h, h.BitLen())
+		}
+	}
+	return netip.Prefix{}
+}
+
 // zone returns the firewalld zone packets from an interface end up in, and
 // whether that is only the fallback for interfaces without a zone.
 func (rs *Ruleset) zone(p Packet) (name string, fallback bool) {
@@ -299,10 +428,21 @@ func (rs *Ruleset) Report(q Query) Report {
 			in.Level = LevelInfo
 		}
 		rep.Checks = append(rep.Checks, in)
+		rep.Checks = append(rep.Checks, rs.localNets(q, outside, rep, sharedZone, ownZone))
 	}
 	if q.WAN != "" {
 		inet := Check{ID: "internet", Level: LevelInfo}
-		inet.Result, inet.NAT = rs.CheckNAT(Packet{In: q.Iface, Out: q.WAN, V6: v6, Src: q.Subnet})
+		// The internet: public addresses. Rejects for local networks (see
+		// local_nets) must not make it look partly closed.
+		inet.Result, inet.NAT = Blocked, Blocked
+		for i, d := range publicNets(v6) {
+			r, nat := rs.CheckNAT(Packet{In: q.Iface, Out: q.WAN, V6: v6, Src: q.Subnet, Dst: d})
+			if i == 0 {
+				inet.Result, inet.NAT = r, nat
+				continue
+			}
+			inet.Result, inet.NAT = merge(inet.Result, r), merge(inet.NAT, nat)
+		}
 		switch {
 		case inet.Result == Allowed && inet.NAT == Allowed:
 			inet.Level = LevelOK

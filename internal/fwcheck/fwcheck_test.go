@@ -152,10 +152,18 @@ func TestFirewalldOwnZone(t *testing.T) {
 	if r.Zone != WireguardZone || r.ZoneDefault {
 		t.Errorf("zone %s default %v", r.Zone, r.ZoneDefault)
 	}
+	// Recorded before the policy got its rejects: peers reach local networks.
+	if l := r.check("local_nets"); l.Result != Allowed || l.Level != LevelWarn || len(l.Fix) != 6 ||
+		l.Fix[4] != "sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule='rule family=ipv4 destination address=169.254.0.0/16 reject'" {
+		t.Errorf("local_nets: %+v", l)
+	}
 	for _, c := range r.Checks {
 		want := Allowed
-		if c.ID == "inbound" {
+		switch c.ID {
+		case "inbound":
 			want = Blocked
+		case "local_nets":
+			continue
 		}
 		if c.Result != want || c.Level != LevelOK || len(c.Fix) != 0 {
 			t.Errorf("%+v", c)
@@ -171,7 +179,7 @@ func TestFirewalldOwnZone(t *testing.T) {
 func TestFirewalldFixedOld(t *testing.T) {
 	r := fixture(t, "firewalld-fixed").Report(testQuery())
 	for _, c := range r.Checks {
-		if c.ID == "inbound" {
+		if c.ID == "inbound" || c.ID == "local_nets" {
 			continue
 		}
 		if c.Result != Allowed || c.Level != LevelOK || len(c.Fix) != 0 {
