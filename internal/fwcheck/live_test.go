@@ -26,6 +26,8 @@ func (r recorder) dump(t uint16, fam byte, attrs []byte) ([]message, error) {
 // records them with WGM_FW_RECORD=file). Only on request:
 //
 //	WGM_FW_LIVE=wg0 go test -run TestLive -v ./internal/fwcheck
+//
+// WGM_FW_QUERY=file.json replaces the whole query.
 func TestLive(t *testing.T) {
 	iface := os.Getenv("WGM_FW_LIVE")
 	if iface == "" {
@@ -44,6 +46,16 @@ func TestLive(t *testing.T) {
 	q.Iface, q.WAN, q.Forwarding = iface, DefaultRouteInterface(), Forwarding(iface, false)
 	if p := os.Getenv("WGM_FW_PANEL"); p != "" {
 		q.Panel = netip.MustParseAddrPort(p)
+	}
+	if f := os.Getenv("WGM_FW_QUERY"); f != "" { // a whole Query as JSON
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q = Query{}
+		if err := json.Unmarshal(b, &q); err != nil {
+			t.Fatal(err)
+		}
 	}
 	out, _ := json.MarshalIndent(rs.Report(q), "", "  ")
 	t.Logf("%s", out)

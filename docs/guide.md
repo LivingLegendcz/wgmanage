@@ -130,15 +130,25 @@ sudo firewall-cmd --permanent --add-masquerade                 # clients with Al
 sudo firewall-cmd --permanent --new-zone=wireguard
 sudo firewall-cmd --permanent --zone=wireguard --change-interface=wg0
 sudo firewall-cmd --permanent --zone=wireguard --add-forward   # peers reach each other
+sudo firewall-cmd --permanent --zone=wireguard --add-service=ssh   # SSH over the VPN too (your port, if not 22)
 sudo firewall-cmd --permanent --zone=wireguard --add-rich-rule='rule family=ipv4 source address=10.10.0.2/32 destination address=10.10.0.1/32 port port=443 protocol=tcp accept'
 sudo firewall-cmd --permanent --new-policy=wireguard-out
 sudo firewall-cmd --permanent --policy=wireguard-out --add-ingress-zone=wireguard
 sudo firewall-cmd --permanent --policy=wireguard-out --add-egress-zone=public
 sudo firewall-cmd --permanent --policy=wireguard-out --set-target=ACCEPT
+for n in 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+  sudo firewall-cmd --permanent --policy=wireguard-out --add-rich-rule="rule family=ipv4 destination address=$n reject"
+done                                                           # the internet, not local networks of the server
 sudo firewall-cmd --reload
 ```
 
-Keep the rich rules in line with `allowed_admin_cidrs`. firewalld 0.9 or newer (RHEL 8.6+, RHEL 9). Each `--add-ingress-zone`
+The new zone offers the VPN only what you add to it: SSH and anything else the server should serve to peers. Keep a
+second SSH session open while you change zones. The reject rules keep peers out of private networks the server is
+connected to; for a network a client should reach through the VPN, add an accept rule with `priority=-1` and that
+client's address as the source. When `wg0` already shares a zone with the outside, the firewall check in the panel
+offers commands that copy the services, ports, protocols and rich rules of that zone and let each client reach the
+networks it routes. They do not copy the zone's target: if the old zone is `trusted` or has target `ACCEPT`, add to the
+new zone what the VPN needs from the server. Keep the rich rules in line with `allowed_admin_cidrs`. firewalld 0.9 or newer (RHEL 8.6+, RHEL 9). Each `--add-ingress-zone`
 and `--add-egress-zone` needs a command of its own. If NetworkManager manages `wg0` (`nmcli device` shows a connection
 for it), set the zone there instead: `sudo nmcli connection modify <connection> connection.zone wireguard`.
 
