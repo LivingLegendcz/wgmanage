@@ -437,14 +437,15 @@ const PEER_CLASS = { online: 'ok', offline: 'none', disabled: 'none', expired: '
 const portChip = (cls, port, label) => `<li class="st st-${cls} port">${escHtml(port)}<span class="sr-only"> ${escHtml(label)}</span></li>`;
 
 // The explanation behind the (i): shown while the mouse is over it, or kept
-// open by a click, a tap or Enter until the next one, Escape or a click elsewhere.
+// open by a click, a tap or Enter until the next click or Escape.
 const tip = { key: '', pinned: false, timer: 0, html: new Map() };
 const tipButton = key => [...document.querySelectorAll('.info-btn')].find(b => b.dataset.tip === key);
 
-// infoBtn returns the (i) for key; items are { cls, label, text, extra }.
+// infoBtn returns the (i) for key; items are { cls, label, text, extra, ports },
+// where text and ports are HTML.
 function infoBtn(key, name, items) {
   if (!items.length) return '';
-  tip.html.set(key, items.map(x => `<div>${stTag(x.cls, x.label)}${x.extra ? ` <span class="t-mono">${escHtml(x.extra)}</span>` : ''}${x.text ? `<p>${x.text}</p>` : ''}</div>`).join(''));
+  tip.html.set(key, items.map(x => `<div>${stTag(x.cls, x.label)}${x.extra ? ` <span class="t-mono">${escHtml(x.extra)}</span>` : ''}${x.ports ? `<div class="ports"><ul>${x.ports}</ul></div>` : ''}${x.text ? `<p>${x.text}</p>` : ''}</div>`).join(''));
   return `<button class="info-btn" data-action="why" data-tip="${escHtml(key)}" aria-expanded="false" aria-describedby="why-tip" aria-label="${escHtml(t('common.why', { name }))}"><svg aria-hidden="true"><use href="#i-info"/></svg></button>`;
 }
 
@@ -464,6 +465,7 @@ function placeWhy() {
   const btn = tip.key && tipButton(tip.key);
   if (!btn) return;
   const el = $('why-tip'), r = btn.getBoundingClientRect(), gap = 6, edge = 8;
+  el.style.left = '0'; // measure at full width, not squeezed by the old place
   const below = r.bottom + gap + el.offsetHeight <= innerHeight - edge;
   el.style.left = Math.max(edge, Math.min(r.left - 12, document.documentElement.clientWidth - el.offsetWidth - edge)) + 'px';
   el.style.top = Math.max(edge, below ? r.bottom + gap : r.top - gap - el.offsetHeight) + 'px';
@@ -1324,14 +1326,14 @@ function fwTables(rows, order, h) {
 function renderFirewall() {
   const el = $('fw-body'), fw = S.fw;
   if (!fw) { el.innerHTML = ''; return; }
-  if (!fw.available) { el.innerHTML = `<ul class="fw-list"><li><div>${t('fw.unavailable')}</div><div class="c-state"><span class="sts">${stTag('none', t('fw.r_unknown'))}</span></div></li></ul>`; return; }
+  if (!fw.available) { el.innerHTML = `<ul class="fw-list"><li><div class="fw-name">${t('fw.unavailable')}</div><div class="c-state"><span class="sts">${stTag('none', t('fw.r_unknown'))}</span></div></li></ul>`; return; }
   const open = new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.fix));
-  // What it is about, the state with its (i) on the right, how to fix it below.
-  const line = (key, group, x, cls, label, name, title, why, ports = '') => ({ group, level: x.level, cls,
-    html: `<div>${title}</div><div class="c-state"><span class="sts">${stTag(cls, label)}${infoBtn('fw:' + key, name, why)}</span>${ports}</div>${fixHtml(key, x, open)}` });
+  // What it is about, its address, the state with its (i) on the right, how to fix it below.
+  const line = (key, group, x, cls, label, name, address, why) => ({ group, level: x.level, cls,
+    html: `<strong class="fw-name">${escHtml(name)}</strong>${address ? `<span class="ip">${escHtml(address)}</span>` : ''}<div class="c-state"><span class="sts">${stTag(cls, label)}${infoBtn('fw:' + key, name, why)}</span></div>${fixHtml(key, x, open)}` });
   const row = (key, x, title, note) => {
     const cls = fwClass(x, key), label = t('fw.r_' + x.result);
-    return line(key, FW_GROUP[x.result] || 'other', x, cls, label, title, `<strong>${escHtml(title)}</strong>`, note ? [{ cls, label, text: note }] : []);
+    return line(key, FW_GROUP[x.result] || 'other', x, cls, label, title, '', note ? [{ cls, label, text: note }] : []);
   };
   const checks = fw.checks.map(c => {
     let x = c, note = c.result === 'allowed' ? '' : t(c.result === 'blocked' ? `fw.x_${c.id}` : 'fw.x_' + c.result);
@@ -1343,19 +1345,19 @@ function renderFirewall() {
     if (c.id === 'internet' && c.result === 'allowed' && c.nat !== 'allowed') { x = { ...c, result: c.nat === 'blocked' ? 'no_nat' : 'unknown' }; note = t('fw.x_nat'); }
     return row(c.id, x, t('fw.c_' + c.id, { port: c.port }), note);
   });
-  // One line per service with all its ports; the (i) says what stops which.
+  // One line per service with one state for all its ports; the ports are behind the (i).
   const svcs = [...new Set(fw.services.map(c => c.id))].filter(id => S.net.services.some(s => s.id === id)).map(id => {
     const s = S.net.services.find(x => x.id === id);
     const list = fw.services.filter(c => c.id === id);
     const results = [...new Set(list.map(c => c.result))];
     const x = results.length === 1 ? { ...list[0] } : { result: 'partial', level: list.some(c => c.level === 'warn') ? 'warn' : 'info' };
     const cls = list.some(c => fwClass(c) === 'bad') ? 'bad' : fwClass(x);
-    const why = results.filter(r => r !== 'allowed').map(r => {
+    const why = results.sort((a, b) => (a === 'allowed') - (b === 'allowed')).map(r => {
       const of = list.filter(c => c.result === r);
-      return { cls: fwClass(of[0]), label: t('fw.r_' + r), extra: results.length > 1 ? of.map(c => c.port).join(', ') : '', text: t(r === 'blocked' ? 'fw.x_service' : 'fw.x_' + r) };
+      return { cls: fwClass(of[0]), label: t('fw.r_' + r), ports: of.map(c => portChip(fwClass(c), c.port, t('fw.r_' + r))).join(''),
+        text: r === 'allowed' ? '' : t(r === 'blocked' ? 'fw.x_service' : 'fw.x_' + r) };
     });
-    const ports = [...list].sort((a, b) => (a.result === 'allowed') - (b.result === 'allowed')).map(c => portChip(fwClass(c), c.port, t('fw.r_' + c.result))).join('');
-    return line('s' + id, FW_GROUP[x.result] || 'other', x, cls, t('fw.r_' + x.result), s.name, `<strong>${escHtml(s.name)}</strong> <span class="ip">${escHtml(svcAddress(s))}</span>`, why, `<div class="ports"><ul>${ports}</ul></div>`);
+    return line('s' + id, FW_GROUP[x.result] || 'other', x, cls, t('fw.r_' + x.result), s.name, svcAddress(s), why);
   });
   const name = id => (S.net.peers.find(p => p.id === id) || {}).name || id;
   const panel = fw.panel.peers.map(p => {
@@ -1364,7 +1366,7 @@ function renderFirewall() {
       p.firewall === 'blocked' ? t('fw.p_firewall') : p.firewall !== 'allowed' ? t('fw.x_' + p.firewall) : '',
       p.config ? '' : t('fw.p_config')].filter(Boolean).join(' ');
     const cls = fwClass(p), who = name(p.id);
-    return line('p' + p.id, res, p, cls, t('fw.p_' + res), who, `<strong>${escHtml(who)}</strong> <span class="ip">${escHtml(p.address)}</span>`,
+    return line('p' + p.id, res, p, cls, t('fw.p_' + res), who, p.address,
       why ? [{ cls, label: t('fw.p_' + res), text: why }] : []);
   });
   const meta = [
@@ -1569,7 +1571,8 @@ document.addEventListener('DOMContentLoaded', () => {
   applyI18n(document);
 
   document.addEventListener('click', e => {
-    if (tip.key && !e.target.closest('.info-btn, #why-tip')) hideWhy();
+    // A tap on the explanation closes it too (it may cover the next row), selecting its text does not.
+    if (tip.key && !e.target.closest('.info-btn') && !(e.target.closest('#why-tip') && String(getSelection()))) hideWhy();
     const chip = e.target.closest('.chip[data-days]');
     if (chip) { applyPreset(chip); return; }
     const dns = e.target.closest('.chip[data-dns]');
