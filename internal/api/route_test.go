@@ -106,7 +106,7 @@ func TestProbeLimits(t *testing.T) {
 	}
 }
 
-// WGM_ROUTE_LIVE="10.10.0.5=wg0 203.0.113.9=ens3" checks routeInterface
+// WGM_ROUTE_LIVE="10.10.0.5=wg0 203.0.113.9=eth0" checks routeInterface
 // against the running kernel.
 func TestRouteInterfaceLive(t *testing.T) {
 	spec := os.Getenv("WGM_ROUTE_LIVE")
@@ -150,19 +150,19 @@ func TestDialBoundLive(t *testing.T) {
 // A route as wide as the internet counts as internet and opens no local
 // network; other routes belong to the peer that has them.
 func TestClientRoutes(t *testing.T) {
-	iface := &model.Interface{Name: "wg0", Subnet: "10.10.10.0/24", Routes: "192.168.10.0/24", Peers: []model.Peer{
-		{ID: "a", AllowedIPs: "10.10.10.2/32", Enabled: true, RouteMode: "custom", Routes: "0.0.0.0/0"},
-		{ID: "b", AllowedIPs: "10.10.10.3/32", Enabled: true, RouteMode: "split", Routes: "192.168.50.7/24"},
-		{ID: "c", AllowedIPs: "10.10.10.4/32", Enabled: true, RouteMode: "full", Routes: "172.16.0.0/16"},
-		{ID: "d", AllowedIPs: "10.10.10.5/32", Enabled: false, RouteMode: "custom", Routes: "172.17.0.0/16"},
+	iface := &model.Interface{Name: "wg0", Subnet: "10.20.30.0/24", Routes: "192.168.10.0/24", Peers: []model.Peer{
+		{ID: "a", AllowedIPs: "10.20.30.2/32", Enabled: true, RouteMode: "custom", Routes: "0.0.0.0/0"},
+		{ID: "b", AllowedIPs: "10.20.30.3/32", Enabled: true, RouteMode: "split", Routes: "192.168.50.7/24"},
+		{ID: "c", AllowedIPs: "10.20.30.4/32", Enabled: true, RouteMode: "full", Routes: "172.16.0.0/16"},
+		{ID: "d", AllowedIPs: "10.20.30.5/32", Enabled: false, RouteMode: "custom", Routes: "172.17.0.0/16"},
 	}}
-	route := func(a netip.Addr) (string, error) { return "ens4", nil }
+	route := func(a netip.Addr) (string, error) { return "eth1", nil }
 	got, internet := clientRoutes(iface, time.Now(), false, route)
 	if !internet {
 		t.Error("custom 0.0.0.0/0 is the internet")
 	}
-	want := []string{"10.10.10.3/32>192.168.10.0/24@ens4", "10.10.10.3/32>192.168.50.0/24@ens4",
-		"10.10.10.4/32>192.168.10.0/24@ens4", "10.10.10.4/32>172.16.0.0/16@ens4"}
+	want := []string{"10.20.30.3/32>192.168.10.0/24@eth1", "10.20.30.3/32>192.168.50.0/24@eth1",
+		"10.20.30.4/32>192.168.10.0/24@eth1", "10.20.30.4/32>172.16.0.0/16@eth1"}
 	var have []string
 	for _, r := range got {
 		have = append(have, r.Src.String()+">"+r.Dst.String()+"@"+r.Out)
